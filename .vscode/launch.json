@@ -1,0 +1,7 @@
+{
+  "version": "0.2.0",
+  "configurations": [
+    {"name": "工位：离线自检", "type": "debugpy", "request": "launch", "module": "mmc_coin_battery_station.cli", "args": ["self-check"], "cwd": "${workspaceFolder}", "console": "integratedTerminal"},
+    {"name": "工位：查看板到板计划", "type": "debugpy", "request": "launch", "module": "mmc_coin_battery_station.cli", "args": ["plan", "board_to_board"], "cwd": "${workspaceFolder}", "console": "integratedTerminal"}
+  ]
+}

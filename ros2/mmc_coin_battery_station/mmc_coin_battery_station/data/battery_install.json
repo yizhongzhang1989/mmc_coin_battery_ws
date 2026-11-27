@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "task": "battery_install",
+  "status": "planned",
+  "executable": false,
+  "requires_factory": false,
+  "inputs_required": ["board_to_board_validated", "pcb_fixture", "battery_polarity", "insertion_constraints", "assembly_verification", "recipe_revision"],
+  "stages": ["preflight", "locate_battery_and_pcb", "pick_and_verify", "approach_socket", "insert", "verify_assembly", "record"],
+  "plan_document": "plans/roadmap.md"
+}

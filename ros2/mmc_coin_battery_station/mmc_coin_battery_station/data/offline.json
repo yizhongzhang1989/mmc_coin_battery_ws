@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "station_id": "mmc_coin_battery",
+  "mode": "mock",
+  "feedback_timeout_s": 0.5,
+  "robots": [
+    {"robot_id": "arm_nero", "namespace": "/nero"},
+    {"robot_id": "arm_piper", "namespace": "/robot"}
+  ]
+}

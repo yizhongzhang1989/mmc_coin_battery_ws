@@ -1,0 +1,10 @@
+{
+  "schema_version": 1,
+  "task": "board_to_board",
+  "status": "planned",
+  "executable": false,
+  "requires_factory": false,
+  "inputs_required": ["source_board", "target_board", "robot_assignment", "tool_calibration", "measured_transforms", "transfer_count", "acceptance_thresholds"],
+  "stages": ["preflight", "observe_source_and_target", "reserve_battery_and_slot", "approach", "pick", "verify_pick", "transfer", "place", "verify_place", "record"],
+  "plan_document": "plans/board_to_board.md"
+}
