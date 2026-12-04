@@ -13,6 +13,11 @@
 | fixed（固定） | http://127.0.0.1:8011 |
 | overview（全景 USB） | http://127.0.0.1:8012 |
 
+两路 RTSP 的 `parameters.decoder_threads: 1` 避免解码器帧线程缓存；
+`parameters.publish_hz: 0.0` 覆盖清单/已保存的限速值，每个新帧即可发布 ROS，
+`stream_fps: 60.0` 设置 Web 上限，新帧到达即唤醒预览，不积压逐帧队列。
+不会改变相机编码、曝光或原图尺寸。
+
 新增相机时在同一配置文件中分配未占用且不重复的端口。端口修改需重启节点；
 设置为 0 会关闭该相机的独立 dashboard。
 

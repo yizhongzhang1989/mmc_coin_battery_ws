@@ -22,7 +22,10 @@
       ],
       "parameters": {
         "server_host": "127.0.0.1",
-        "server_port": 8010
+        "server_port": 8010,
+        "decoder_threads": 1,
+        "publish_hz": 0.0,
+        "stream_fps": 60.0
       }
     },
     {
@@ -36,7 +39,10 @@
       ],
       "parameters": {
         "server_host": "127.0.0.1",
-        "server_port": 8011
+        "server_port": 8011,
+        "decoder_threads": 1,
+        "publish_hz": 0.0,
+        "stream_fps": 60.0
       }
     },
     {
