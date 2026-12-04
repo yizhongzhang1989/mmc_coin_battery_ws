@@ -69,6 +69,23 @@ def validate_plan(plan):
     ):
         raise ValueError("hold_reference_revision must be a nonnegative integer")
     limit = plan.get("motor_velocity_limit_rad_s")
+    goal_wait = plan.get("goal_wait_timeout_s", 35.0)
+    if (
+        type(goal_wait) not in (int, float)
+        or not math.isfinite(goal_wait)
+        or not 5 <= goal_wait <= 120
+        or (
+            "goal_wait_timeout_s" in plan
+            and (
+                plan.get("sampling_mode", "record_only") != "record_only"
+                or not plan.get("require_goal_success", False)
+                or limit is None
+            )
+        )
+    ):
+        raise ValueError(
+            "goal wait timeout requires monitored record-only goal success and 5..120 seconds"
+        )
     post_stop = plan.get("post_stop_observation_s", 5.0)
     if (
         type(post_stop) not in (int, float)
@@ -345,7 +362,13 @@ class Sampler:
             pose,
         )
         previous = (self.state().get("motion") or {}).get("id")
-        movement = {"id": label, "target": pose, "request_status": "submitting"}
+        goal_wait = self.plan.get("goal_wait_timeout_s", 35.0)
+        movement = {
+            "id": label,
+            "target": pose,
+            "request_status": "submitting",
+            "goal_wait_timeout_s": goal_wait,
+        }
         if observation_pose != pose:
             movement["predicted_observation_pose"] = copy.deepcopy(observation_pose)
         self.report["moves"].append(movement)
@@ -370,7 +393,7 @@ class Sampler:
         )
         self.save()
         stable_since, stable_pose = None, None
-        deadline = time.monotonic() + motion["duration"] + 35
+        deadline = time.monotonic() + motion["duration"] + goal_wait
         while time.monotonic() < deadline:
             state = self.state()
             if (

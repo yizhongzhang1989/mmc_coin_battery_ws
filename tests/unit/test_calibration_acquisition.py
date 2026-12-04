@@ -75,6 +75,86 @@ def test_extended_post_stop_window_cannot_silently_run_without_monitoring():
     assert validate_plan(p)["post_stop_observation_s"] == 20
 
 
+@pytest.mark.parametrize("value", [True, None, "95", float("nan"), float("inf"), 4, 121])
+def test_goal_wait_requires_a_finite_bounded_number(value):
+    p = plan()
+    p.update(require_goal_success=True, motor_velocity_limit_rad_s=0.15, goal_wait_timeout_s=value)
+    with pytest.raises(ValueError, match="goal wait timeout"):
+        validate_plan(p)
+
+
+@pytest.mark.parametrize("missing", ["require_goal_success", "motor_velocity_limit_rad_s"])
+def test_extended_wait_requires_measured_goal_and_motor_monitor(missing):
+    p = plan()
+    p.update(require_goal_success=True, motor_velocity_limit_rad_s=0.15, goal_wait_timeout_s=95)
+    p.pop(missing)
+    with pytest.raises(ValueError, match="goal wait timeout"):
+        validate_plan(p)
+
+
+@pytest.mark.parametrize(
+    "mode", ["contact_probe", "corner_contact", "marker_contact", "visual_refinement"]
+)
+def test_record_only_wait_option_cannot_extend_contact_or_refinement(mode):
+    p = plan()
+    p.update(
+        sampling_mode=mode,
+        require_goal_success=True,
+        motor_velocity_limit_rad_s=0.15,
+        goal_wait_timeout_s=95,
+    )
+    with pytest.raises(ValueError, match="goal wait timeout"):
+        validate_plan(p)
+
+
+@pytest.mark.parametrize("wait", [None, 95])
+def test_explicit_wait_observes_late_success_without_changing_default_timeout(
+    tmp_path, monkeypatch, wait
+):
+    from mmc_coin_battery_station.calibration import acquisition
+
+    p = plan()
+    p.update(require_goal_success=True, motor_velocity_limit_rad_s=0.15)
+    if wait is not None:
+        p["goal_wait_timeout_s"] = wait
+    validate_plan(p)
+    clock = [0.0]
+    monkeypatch.setattr(acquisition.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        acquisition.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+
+    class Robot:
+        submitted = False
+
+        def movel(self, *_a, **_kw):
+            self.submitted = True
+            return {"id": "ours", "duration": 0.1}
+
+        def motion(self, _):
+            return {"status": "succeeded" if clock[0] >= 40 else "running", "progress": 1}
+
+        def stop(self):
+            pytest.fail("stable observations cannot replace required controller completion")
+
+    robot = Robot()
+    sampler = Sampler(robot, {}, None, p, tmp_path / "goal-wait")
+    sampler.state = lambda: {
+        "mode": "movel",
+        "motion": {"id": "ours" if robot.submitted else "previous"},
+        "tcp_pose": p["start"],
+        "velocities": [0] * 6,
+    }
+    if wait is None:
+        with pytest.raises(AcquisitionFault, match="movement timeout"):
+            sampler.move(p["start"], "goal")
+        assert clock[0] < 36
+    else:
+        assert sampler.move(p["start"], "goal")["status"] == "succeeded"
+        assert 40 <= clock[0] < 41
+    assert sampler.report["moves"][0]["goal_wait_timeout_s"] == (35 if wait is None else wait)
+
+
 @pytest.mark.parametrize(
     "mode", ["contact_probe", "corner_contact", "marker_contact", "visual_refinement"]
 )
@@ -167,12 +247,16 @@ def test_required_goal_never_overrides_visual_contact_stop(tmp_path, monkeypatch
     assert stopped == [True] and result["visual_contact_stop"]
 
 
-@pytest.mark.parametrize("monitored", [False, True])
-def test_required_goal_preserves_controller_failure_without_retry(tmp_path, monkeypatch, monitored):
+@pytest.mark.parametrize("monitored,wait", [(False, None), (True, None), (False, 95)])
+def test_required_goal_preserves_controller_failure_without_retry(
+    tmp_path, monkeypatch, monitored, wait
+):
     from mmc_coin_battery_station.calibration import acquisition, contact
 
     p = contact_plan() if monitored else plan()
     p["require_goal_success"] = True
+    if wait is not None:
+        p.update(goal_wait_timeout_s=wait, motor_velocity_limit_rad_s=0.15)
     failure = {
         "id": "ours",
         "status": "aborted",
