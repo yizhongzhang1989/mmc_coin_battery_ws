@@ -1481,7 +1481,7 @@ def test_explicit_observation_envelope_cannot_change_contact_or_refinement_admis
         validate_plan(p)
 
 
-@pytest.mark.parametrize("value", [True, 0, -0.001, 0.0101, float("nan"), float("inf")])
+@pytest.mark.parametrize("value", [True, 0, -0.001, 0.0201, float("nan"), float("inf")])
 def test_observation_envelope_is_finite_and_bounded(value):
     p = plan()
     p["stable_observation_envelope"] = {"position_m": value, "angle_rad": 0.03}
@@ -1500,8 +1500,9 @@ def test_observation_envelope_cannot_replace_required_goal_success():
 
 
 @pytest.mark.parametrize("explicit", [False, True])
+@pytest.mark.parametrize("offset,envelope", [(0.004, 0.006), (0.014, 0.02)])
 def test_explicit_envelope_records_actual_stable_pose_without_goal_success(
-    tmp_path, monkeypatch, explicit
+    tmp_path, monkeypatch, explicit, offset, envelope
 ):
     from itertools import count
 
@@ -1509,12 +1510,12 @@ def test_explicit_envelope_records_actual_stable_pose_without_goal_success(
 
     p = plan()
     if explicit:
-        p["stable_observation_envelope"] = {"position_m": 0.006, "angle_rad": 0.03}
+        p["stable_observation_envelope"] = {"position_m": envelope, "angle_rad": 0.03}
     clock = count(0, 0.3)
     monkeypatch.setattr(acquisition.time, "monotonic", lambda: next(clock))
     monkeypatch.setattr(acquisition.time, "sleep", lambda _: None)
     measured = copy.deepcopy(p["start"])
-    measured["position"][0] += 0.004
+    measured["position"][0] += offset
 
     class Robot:
         submitted = False
@@ -1543,7 +1544,7 @@ def test_explicit_envelope_records_actual_stable_pose_without_goal_success(
         result = sampler.move(p["start"], "sample")
         assert robot.stops == 1
         assert result["measured_pose"] == measured
-        assert result["target_distance_m"] == pytest.approx(0.004)
+        assert result["target_distance_m"] == pytest.approx(offset)
         assert "not target accuracy success" in result["result_scope"]
         assert result["observation_envelope"] == p["stable_observation_envelope"]
         assert not sampler.report["calibrated"]

@@ -56,7 +56,7 @@ def validate_plan(plan):
             or set(envelope) != {"position_m", "angle_rad"}
         ):
             raise ValueError("stable observation envelope requires ordinary measured-only sampling")
-        for key, upper in (("position_m", 0.01), ("angle_rad", 0.05)):
+        for key, upper in (("position_m", 0.02), ("angle_rad", 0.05)):
             value = envelope[key]
             if (
                 type(value) not in (int, float)
