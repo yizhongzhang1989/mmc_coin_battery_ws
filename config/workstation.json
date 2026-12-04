@@ -63,6 +63,44 @@
         "server_host": "127.0.0.1",
         "server_port": 8012
       }
+    },
+    {
+      "id": "board_view_1",
+      "kind": "rtsp",
+      "frame_id": "board_view_1_camera_optical",
+      "publish_hz": 5,
+      "env_prefix": "MMC_BOARD_VIEW_1_CAMERA",
+      "path": "/stream0",
+      "env_files": [
+        "config/local/board_view_1_camera.env"
+      ],
+      "parameters": {
+        "camera_ip": "192.168.1.122",
+        "server_host": "127.0.0.1",
+        "server_port": 8013,
+        "decoder_threads": 1,
+        "publish_hz": 0.0,
+        "stream_fps": 60.0
+      }
+    },
+    {
+      "id": "board_view_2",
+      "kind": "rtsp",
+      "frame_id": "board_view_2_camera_optical",
+      "publish_hz": 5,
+      "env_prefix": "MMC_BOARD_VIEW_2_CAMERA",
+      "path": "/stream0",
+      "env_files": [
+        "config/local/board_view_2_camera.env"
+      ],
+      "parameters": {
+        "camera_ip": "192.168.1.124",
+        "server_host": "127.0.0.1",
+        "server_port": 8014,
+        "decoder_threads": 1,
+        "publish_hz": 0.0,
+        "stream_fps": 60.0
+      }
     }
   ],
   "robots": [

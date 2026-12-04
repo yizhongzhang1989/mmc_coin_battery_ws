@@ -12,11 +12,20 @@
 | wrist（腕部） | http://127.0.0.1:8010 |
 | fixed（固定） | http://127.0.0.1:8011 |
 | overview（全景 USB） | http://127.0.0.1:8012 |
+| board_view_1（标定板视角 1，192.168.1.122） | http://127.0.0.1:8013 |
+| board_view_2（标定板视角 2，192.168.1.124） | http://127.0.0.1:8014 |
 
-两路 RTSP 的 `parameters.decoder_threads: 1` 避免解码器帧线程缓存；
+所有 RTSP 的 `parameters.decoder_threads: 1` 避免解码器帧线程缓存；
 `parameters.publish_hz: 0.0` 覆盖清单/已保存的限速值，每个新帧即可发布 ROS，
 `stream_fps: 60.0` 设置 Web 上限，新帧到达即唤醒预览，不积压逐帧队列。
 不会改变相机编码、曝光或原图尺寸。
+
+新增视角使用 `/stream0`，账号和密码分别放在被忽略的
+`config/local/board_view_1_camera.env`、`config/local/board_view_2_camera.env`，
+变量前缀为 `MMC_BOARD_VIEW_1_CAMERA`、`MMC_BOARD_VIEW_2_CAMERA`。
+原图 topics 为 `/mmc_coin_battery/cameras/<相机 ID>/image_raw`，另有 `/compressed`；
+节点、光学 frame_id 和设备目录 ID 均独立，标定控制台自动列出新增相机。
+接入画面不意味着已经完成这两个视角的内参或外参标定。
 
 新增相机时在同一配置文件中分配未占用且不重复的端口。端口修改需重启节点；
 设置为 0 会关闭该相机的独立 dashboard。
