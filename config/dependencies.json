@@ -16,7 +16,7 @@
       "name": "piper_control",
       "submodule_path": "third_party/piper_control",
       "url": "https://github.com/yizhongzhang1989/piper_control.git",
-      "observed_commit": "45e033e68acc36bacda785565c865664deb5cc05",
+      "observed_commit": "051bfb8c2b0b92509891674bfa02c9ab8d998fa5",
       "env": "MMC_PIPER_CONTROL_PATH",
       "python_project": ".",
       "required_submodule": true,
