@@ -35,12 +35,17 @@ def prepare_plan(plan, *, execute=False):
         "visual_refinement",
         "contact_probe",
         "corner_contact",
+        "marker_contact",
     }:
         raise ValueError("unsupported calibration sampling mode")
     if plan.get("sampling_mode") == "corner_contact" and "native_corner_index" not in plan.get(
         "corner_alignment", {}
     ):
         raise ValueError("current corner capture requires native board corner indices")
+    if plan.get("sampling_mode") == "marker_contact" and "native_marker_id" not in plan.get(
+        "corner_alignment", {}
+    ):
+        raise ValueError("marker capture requires an explicit frozen native marker identity")
     roles = ("wrist", "fixed", "overview")
     topics = plan.setdefault(
         "camera_topics", {role: f"/mmc_coin_battery/cameras/{role}/image_raw" for role in roles}
@@ -115,6 +120,10 @@ def main():
     calibration = CameraCalibration(
         args.toolkit_root, json.loads(Path(plan["pattern_config"]).read_text())
     )
+    if plan.get("sampling_mode") == "marker_contact":
+        from .corner_alignment import checked_marker_board
+
+        checked_marker_board(plan, calibration)
     if args.check:
         print(
             json.dumps(
@@ -150,7 +159,7 @@ def main():
                 from .contact import ContactSampler
 
                 sampler_class = ContactSampler
-            elif plan.get("sampling_mode") == "corner_contact":
+            elif plan.get("sampling_mode") in {"corner_contact", "marker_contact"}:
                 from .corner_alignment import CornerAlignmentSampler
 
                 sampler_class = CornerAlignmentSampler

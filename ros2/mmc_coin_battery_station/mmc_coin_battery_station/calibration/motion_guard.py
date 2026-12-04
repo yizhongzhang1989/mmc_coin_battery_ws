@@ -104,7 +104,7 @@ class MotorVelocityGuard:
             self.save()
             raise GuardFault("motor monitor triggered, changed or lost fresh feedback")
 
-    def _stopped(self, state, *, require_idle=False):
+    def _stopped(self, state, *, require_idle=False, allow_pending_native=False):
         """Verify stopped commands, including our own latched monitor fault.
 
         A controller can keep reporting fault after stop until its monitor is
@@ -117,7 +117,9 @@ class MotorVelocityGuard:
         idle = state.get("mode") == "idle" and state.get("errors") == []
         matching_fault = (
             not require_idle
-            and state.get("mode") == "fault"
+            # stop() may report idle before the next tick restores fault mode;
+            # the latched event and its sole error remain authoritative.
+            and state.get("mode") in {"fault", "idle"}
             and isinstance(event, dict)
             and bool(event.get("reason"))
             and event.get("generation") == self.generation
@@ -137,9 +139,9 @@ class MotorVelocityGuard:
             )
             or state.get("freedrive", {}).get("active")
             or state.get("operation") is not None
-            or state.get("holding_probe", {}).get("active")
-            or state.get("holding_damping", {}).get("active")
-            or state.get("holding_damping", {}).get("requires_restore")
+            or (state.get("holding_probe") or {}).get("active")
+            or (state.get("holding_damping") or {}).get("active")
+            or (state.get("holding_damping") or {}).get("requires_restore")
         ):
             raise GuardFault("fresh stopped feedback missing; retain monitor")
         if event is not None:
@@ -164,15 +166,42 @@ class MotorVelocityGuard:
             driver.get("mode") != "mit"
             or not driver.get("mit_ready")
             or driver.get("last_error") != ""
-            or driver.get("mit_target_velocity") != [0.0] * len(target)
-            or driver.get("mit_target_torque") != [0.0] * len(target)
         ):
             raise GuardFault("driver commands are not stopped; retain monitor")
+        pending_zero = False
+        if driver is not None:
+            for key in ("mit_target_velocity", "mit_target_torque"):
+                values = driver.get(key)
+                if (
+                    not isinstance(values, list)
+                    or len(values) != len(target)
+                    or not all(type(v) in (int, float) and math.isfinite(v) for v in values)
+                ):
+                    raise GuardFault("invalid native stop commands; retain monitor")
+                pending_zero = pending_zero or any(values)
+        mapping = extra.get("motor_mapping", {})
+        declared_actuator = mapping.get("actuator_target")
+        if declared_actuator is not None and (
+            not isinstance(declared_actuator, list)
+            or len(declared_actuator) != len(target)
+            or not all(type(v) in (int, float) and math.isfinite(v) for v in declared_actuator)
+        ):
+            raise GuardFault("invalid declared actuator hold target; retain monitor")
+        # A tracking controller freezes this command synchronously. Native ROS
+        # telemetry can still describe the preceding command for one publication.
+        # Freeze the declared target first; never accept a changing declaration
+        # or use a late acknowledgement as evidence that commands were changed.
+        native_target = driver.get("mit_target") if driver is not None else None
+        pending_native = pending_zero or (
+            declared_actuator is not None and native_target != declared_actuator
+        )
         anchor = {
             "target_positions": target,
             "frames": state.get("frames"),
             "motion": motion,
-            "actuator_target": driver.get("mit_target") if driver is not None else None,
+            "actuator_target": declared_actuator
+            if declared_actuator is not None
+            else native_target,
             "position_bias": extra.get("position_integral", {}).get("bias"),
             "mapping_offset": extra.get("motor_mapping", {}).get("offset"),
         }
@@ -180,15 +209,40 @@ class MotorVelocityGuard:
             self.stopped_anchor = copy.deepcopy(anchor)
         elif anchor != self.stopped_anchor:
             raise GuardFault("held commands changed after stop; retain monitor")
+        if pending_native and not allow_pending_native:
+            raise GuardFault("native held target not acknowledged; retain monitor")
+        return not pending_native
 
     def finish(self, robot):
         """Called after an owned stop, with lease renewal still running."""
         if not self.attempted:
             return
         record = self.report["motor_velocity_guard"]
+        # A completed stop RPC can precede its published ROS state. Read the
+        # same server transactionally when supported, rather than interpreting
+        # an older running publication as a failed stop.
+        query_state = getattr(robot, "query_state", None)
+        read_state = query_state if callable(query_state) else robot.state
+        record["stop_state_source"] = (
+            "transactional read" if callable(getattr(robot, "query_state", None)) else "state"
+        )
+        acknowledgement_deadline = time.monotonic() + 1
+        while True:
+            state = read_state()
+            observation = {"received_unix": time.time(), "state": state, "acknowledged": False}
+            record.setdefault("stop_acknowledgement", []).append(observation)
+            self.save()
+            acknowledged = self._stopped(state, allow_pending_native=True)
+            observation["acknowledged"] = acknowledged
+            self.save()
+            if acknowledged:
+                break
+            if time.monotonic() >= acknowledgement_deadline:
+                raise GuardFault("native held target acknowledgement timed out; retain monitor")
+            time.sleep(0.01)
         deadline = time.monotonic() + 5
         while True:
-            state = robot.state()
+            state = read_state()
             record["post_stop"].append({"received_unix": time.time(), "state": state})
             self.save()
             self._stopped(state)
@@ -196,7 +250,7 @@ class MotorVelocityGuard:
                 break
             time.sleep(0.05)
         settings = robot.settings()
-        state = robot.state()
+        state = read_state()
         self._stopped(state)
         guard = state.get("motor_velocity_guard", {})
         expected = dict(self.before["values"], **{SETTING: self.limit})
@@ -226,7 +280,7 @@ class MotorVelocityGuard:
             until = time.monotonic() + 1
             while True:
                 values = robot.settings()["values"]
-                after = robot.state()
+                after = read_state()
                 self._owned(after)
                 monitor = after.get("motor_velocity_guard", {})
                 if (
@@ -237,7 +291,7 @@ class MotorVelocityGuard:
                     self._stopped(after, require_idle=True)
                     break
                 if (
-                    values != expected
+                    values not in (expected, self.before["values"])
                     or monitor.get("generation") != self.generation
                     or time.monotonic() >= until
                 ):

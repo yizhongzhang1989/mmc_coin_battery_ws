@@ -33,6 +33,7 @@ def validate_plan(plan):
         "visual_refinement",
         "contact_probe",
         "corner_contact",
+        "marker_contact",
     ):
         raise ValueError("unknown calibration sampling mode")
     bounds = np.asarray([plan["workspace_min"], plan["workspace_max"]], dtype=float)
@@ -46,11 +47,35 @@ def validate_plan(plan):
         raise ValueError("invalid stable observation interval")
     if type(plan.get("require_goal_success", False)) is not bool:
         raise ValueError("require_goal_success must be boolean")
+    envelope = plan.get("stable_observation_envelope")
+    if envelope is not None:
+        if (
+            plan.get("sampling_mode", "record_only") != "record_only"
+            or plan.get("require_goal_success", False)
+            or not isinstance(envelope, dict)
+            or set(envelope) != {"position_m", "angle_rad"}
+        ):
+            raise ValueError("stable observation envelope requires ordinary measured-only sampling")
+        for key, upper in (("position_m", 0.01), ("angle_rad", 0.05)):
+            value = envelope[key]
+            if (
+                type(value) not in (int, float)
+                or not math.isfinite(value)
+                or not 0 < value <= upper
+            ):
+                raise ValueError("invalid stable observation envelope")
     limit = plan.get("motor_velocity_limit_rad_s")
+    # An explicitly bounded, measured-only observation can use the separate
+    # free-space commissioning envelope. Contact/precision plans retain 0.15.
+    velocity_ceiling = 0.25 if envelope is not None else 0.15
     if limit is not None and (
-        type(limit) not in (int, float) or not math.isfinite(limit) or not 0 < limit <= 0.15
+        type(limit) not in (int, float)
+        or not math.isfinite(limit)
+        or not 0 < limit <= velocity_ceiling
     ):
-        raise ValueError("motor velocity limit must be finite and within (0, 0.15] rad/s")
+        raise ValueError(
+            f"motor velocity limit must be finite and within (0, {velocity_ceiling}] rad/s"
+        )
     threads = plan.get("wrist_decoder_threads")
     if threads is not None and (type(threads) is not int or not 1 <= threads <= 64):
         raise ValueError("invalid wrist decoder thread count")
@@ -103,7 +128,7 @@ def validate_plan(plan):
         from .contact import validate_contact_plan
 
         validate_contact_plan(plan)
-    if plan.get("sampling_mode") == "corner_contact":
+    if plan.get("sampling_mode") in {"corner_contact", "marker_contact"}:
         from .corner_alignment import load_corner_inputs
 
         load_corner_inputs(plan)
@@ -219,6 +244,17 @@ class Sampler:
             or state["frames"] != self.plan["frames"]
         ):
             raise AcquisitionFault("invalid feedback, mode or changed controller frames")
+        try:
+            position = np.asarray(state["tcp_pose"]["position"], dtype=float)
+        except (KeyError, TypeError, ValueError) as exc:
+            raise AcquisitionFault("invalid measured TCP position") from exc
+        if (
+            position.shape != (3,)
+            or not np.isfinite(position).all()
+            or np.any(position < self.plan["workspace_min"])
+            or np.any(position > self.plan["workspace_max"])
+        ):
+            raise AcquisitionFault("measured TCP left the acquisition workspace")
         if self.owned and (
             not state["control_lease"]["active"] or state["control_lease"]["owner"] != self.owner
         ):
@@ -322,11 +358,14 @@ class Sampler:
             delta, angle = pose_distance(pose, state["tcp_pose"])
             # Sampling can deliberately stop a stable, completed geometric path.
             # This does NOT classify the robot as reaching its commanded position.
+            envelope = self.plan.get(
+                "stable_observation_envelope", {"position_m": 0.0025, "angle_rad": 0.02}
+            )
             eligible = (
                 not self.plan.get("require_goal_success", False)
                 and result.get("progress", 0) >= 1
-                and delta < 0.0025
-                and angle < 0.02
+                and delta < envelope["position_m"]
+                and angle < envelope["angle_rad"]
                 and np.linalg.norm(state["velocities"]) < 0.005
             )
             if eligible:
@@ -341,6 +380,7 @@ class Sampler:
                         result_scope="intentional stable observation stop; not target accuracy success",
                         target_distance_m=delta,
                         target_angle_rad=angle,
+                        observation_envelope=copy.deepcopy(envelope),
                         measured_pose=state["tcp_pose"],
                     )
                     self.save()

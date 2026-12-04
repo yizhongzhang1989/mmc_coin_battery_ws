@@ -1,0 +1,27 @@
+{
+  "schema_version": 1,
+  "station_id": "mmc_coin_battery",
+  "task": "marker_center_touch",
+  "robot_id": "arm_piper",
+  "tool_id": "suction_cup",
+  "production_cameras": {
+    "wrist": "192.168.1.121",
+    "fixed": "192.168.1.101"
+  },
+  "target_camera": "fixed",
+  "selection": "nearest_board_center_common_marker",
+  "pattern": {
+    "pattern_id": "grid_board",
+    "parameters": {
+      "width": 6,
+      "height": 6,
+      "marker_size": 0.022,
+      "marker_spacing": 0.0066,
+      "border_bits": 2,
+      "enable_symm_corners": true,
+      "reverse_x": true,
+      "reverse_y": false,
+      "dictionary_id": 20
+    }
+  }
+}

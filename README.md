@@ -83,6 +83,10 @@ ros2 service call /mmc_coin_battery/self_check std_srvs/srv/Trigger '{}'
 | `tests/` | 无 ROS 单元测试及独立 DDS 接入测试 |
 | `.vscode/`、`scripts/` | 本地开发、构建、诊断入口 |
 
+AI 自动开发、双相机标记中心触碰和局部数字孪生的实施顺序见
+[AI 工位流程](plans/ai_station_workflow.md)，真实验证范围见
+[本轮进度](docs/ai_station_progress.md)。当前已实现离线标记候选生成，尚未完成真机中心触碰。
+
 阅读 [架构](docs/architecture.md)、[接口](docs/contracts.md)、[开发与依赖](docs/development.md)、[测试](docs/testing.md)、[实施路线](plans/roadmap.md)、[复用模板](templates/station_reference/README.md)。
 
 初始验证：35 项核心测试、1 项 DDS 测试、ROS 构建和独立 wheel 安装通过，详见 [验证记录](docs/validation.md)。

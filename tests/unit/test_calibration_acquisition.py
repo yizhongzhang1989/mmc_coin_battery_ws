@@ -54,6 +54,31 @@ def test_required_goal_success_is_an_explicit_boolean(value):
         validate_plan(p)
 
 
+def test_free_space_observation_monitor_is_explicit_and_preserves_other_limits():
+    p = plan()
+    p["motor_velocity_limit_rad_s"] = 0.25
+    with pytest.raises(ValueError, match="motor velocity limit"):
+        validate_plan(p)
+    p["stable_observation_envelope"] = {"position_m": 0.01, "angle_rad": 0.05}
+    validate_plan(p)
+    p["motor_velocity_limit_rad_s"] = 0.251
+    with pytest.raises(ValueError, match="motor velocity limit"):
+        validate_plan(p)
+
+
+@pytest.mark.parametrize(
+    "mode", ["contact_probe", "corner_contact", "marker_contact", "visual_refinement"]
+)
+def test_contact_and_refinement_cannot_use_free_space_velocity_envelope(mode):
+    p = plan()
+    p.update(sampling_mode=mode, motor_velocity_limit_rad_s=0.25)
+    with pytest.raises(ValueError, match="motor velocity limit"):
+        validate_plan(p)
+    p["stable_observation_envelope"] = {"position_m": 0.01, "angle_rad": 0.05}
+    with pytest.raises(ValueError, match="ordinary measured-only"):
+        validate_plan(p)
+
+
 @pytest.mark.parametrize("monitored", [False, True])
 def test_required_goal_success_waits_past_stable_observation(tmp_path, monkeypatch, monitored):
     from itertools import count
@@ -858,6 +883,7 @@ def test_missing_external_observation_stops_before_acquiring_control(tmp_path):
                 "feedback_age": 0.01,
                 "mode": "idle",
                 "frames": p["frames"],
+                "tcp_pose": p["start"],
                 "gripper": {"connected": True, "width": 0.003},
             }
 
@@ -1441,3 +1467,111 @@ def test_corner_current_hold_observes_without_resending_a_position(monkeypatch):
     with pytest.raises(AcquisitionFault, match="hold changed"):
         sampler.move(changed, "observe")
     assert len(sampler.report["moves"]) == 1
+
+
+@pytest.mark.parametrize(
+    "mode", ["visual_refinement", "contact_probe", "corner_contact", "marker_contact"]
+)
+def test_explicit_observation_envelope_cannot_change_contact_or_refinement_admission(mode):
+    p = plan()
+    p.update(
+        sampling_mode=mode, stable_observation_envelope={"position_m": 0.006, "angle_rad": 0.03}
+    )
+    with pytest.raises(ValueError, match="measured-only"):
+        validate_plan(p)
+
+
+@pytest.mark.parametrize("value", [True, 0, -0.001, 0.0101, float("nan"), float("inf")])
+def test_observation_envelope_is_finite_and_bounded(value):
+    p = plan()
+    p["stable_observation_envelope"] = {"position_m": value, "angle_rad": 0.03}
+    with pytest.raises(ValueError, match="envelope"):
+        validate_plan(p)
+
+
+def test_observation_envelope_cannot_replace_required_goal_success():
+    p = plan()
+    p.update(
+        require_goal_success=True,
+        stable_observation_envelope={"position_m": 0.006, "angle_rad": 0.03},
+    )
+    with pytest.raises(ValueError, match="measured-only"):
+        validate_plan(p)
+
+
+@pytest.mark.parametrize("explicit", [False, True])
+def test_explicit_envelope_records_actual_stable_pose_without_goal_success(
+    tmp_path, monkeypatch, explicit
+):
+    from itertools import count
+
+    from mmc_coin_battery_station.calibration import acquisition
+
+    p = plan()
+    if explicit:
+        p["stable_observation_envelope"] = {"position_m": 0.006, "angle_rad": 0.03}
+    clock = count(0, 0.3)
+    monkeypatch.setattr(acquisition.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(acquisition.time, "sleep", lambda _: None)
+    measured = copy.deepcopy(p["start"])
+    measured["position"][0] += 0.004
+
+    class Robot:
+        submitted = False
+        polls = 0
+        stops = 0
+
+        def movel(self, *_a, **_kw):
+            self.submitted = True
+            return {"id": "ours", "duration": 0.1}
+
+        def motion(self, _):
+            self.polls += 1
+            return {"status": "running" if self.polls < 8 else "aborted", "progress": 1}
+
+        def stop(self):
+            self.stops += 1
+
+    robot = Robot()
+    sampler = Sampler(robot, {}, None, p, tmp_path / "envelope")
+    sampler.state = lambda: {
+        "motion": {"id": "ours" if robot.submitted else "previous"},
+        "tcp_pose": measured,
+        "velocities": [0.0] * 6,
+    }
+    if explicit:
+        result = sampler.move(p["start"], "sample")
+        assert robot.stops == 1
+        assert result["measured_pose"] == measured
+        assert result["target_distance_m"] == pytest.approx(0.004)
+        assert "not target accuracy success" in result["result_scope"]
+        assert result["observation_envelope"] == p["stable_observation_envelope"]
+        assert not sampler.report["calibrated"]
+    else:
+        with pytest.raises(AcquisitionFault, match="movement ended"):
+            sampler.move(p["start"], "sample")
+        assert robot.stops == 0
+
+
+@pytest.mark.parametrize(
+    "position", [[0.401, 0, 0.05], [0.3, 0, 0.019], [0.3, 0], [float("nan"), 0, 0.05]]
+)
+def test_observation_envelope_never_allows_measured_workspace_escape(tmp_path, position):
+    p = plan()
+    p["stable_observation_envelope"] = {"position_m": 0.01, "angle_rad": 0.05}
+    state = {
+        "connected": True,
+        "enabled": True,
+        "command_ready": True,
+        "errors": [],
+        "feedback_age": 0.001,
+        "mode": "idle",
+        "frames": {},
+        "tcp_pose": {"position": position, "orientation": [0, 0, 0, 1]},
+        "control_lease": {"active": False},
+        "gripper": {"connected": True, "width": 0.002},
+    }
+    robot = SimpleNamespace(state=lambda: state)
+    sampler = Sampler(robot, {}, None, p, tmp_path / "workspace")
+    with pytest.raises(AcquisitionFault, match="workspace"):
+        sampler.state()

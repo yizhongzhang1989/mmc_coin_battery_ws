@@ -82,7 +82,7 @@ class Robot:
         if limit is not None:
             guard["generation"] += 1
             guard["event"] = None
-        elif self.state_value["mode"] == "fault":
+        elif self.state_value["mode"] in {"fault", "idle"}:
             # The backend retains diagnostics after disarming; the controller
             # clears its own latched error and returns to idle.
             self.state_value.update(mode="idle", errors=[])
@@ -150,7 +150,8 @@ def test_unknown_request_outcome_is_reconciled_without_retry(guarded, applied):
     assert record["post_stop"][-1]["received_unix"] - record["post_stop"][0]["received_unix"] >= 5
 
 
-def test_event_is_preserved_before_clear_and_other_settings_are_unchanged(guarded):
+@pytest.mark.parametrize("mode", ["fault", "idle"])
+def test_event_is_preserved_before_clear_and_other_settings_are_unchanged(guarded, mode):
     robot, guard, report, saved = guarded
     guard.arm(robot)
     event = {
@@ -162,7 +163,7 @@ def test_event_is_preserved_before_clear_and_other_settings_are_unchanged(guarde
     }
     robot.state_value["motor_velocity_guard"]["event"] = event
     robot.state_value.update(
-        mode="fault",
+        mode=mode,
         errors=["Motor velocity guard: " + event["reason"]],
         motion={"id": "aborted-motion", "status": "aborted", "velocity_guard": event},
     )
@@ -202,13 +203,14 @@ def test_event_is_preserved_before_clear_and_other_settings_are_unchanged(guarde
         "damping",
     ],
 )
-def test_fault_cleanup_requires_our_event_and_stopped_commands(guarded, change):
+@pytest.mark.parametrize("mode", ["fault", "idle"])
+def test_fault_cleanup_requires_our_event_and_stopped_commands(guarded, change, mode):
     robot, guard, report, _ = guarded
     guard.arm(robot)
     state = robot.state_value
     event = {"reason": "velocity", "generation": guard.generation}
     state["motor_velocity_guard"]["event"] = event
-    state.update(mode="fault", errors=["Motor velocity guard: velocity"])
+    state.update(mode=mode, errors=["Motor velocity guard: velocity"])
     if change == "unrelated_fault":
         state["errors"] = ["driver fault"]
     elif change == "extra_error":
@@ -235,6 +237,42 @@ def test_fault_cleanup_requires_our_event_and_stopped_commands(guarded, change):
         guard.finish(robot)
     assert len(robot.actions) == 1
     assert report["motor_velocity_guard"]["restore_required"]
+
+
+def test_plain_backend_null_optional_operations_allow_owned_cleanup(guarded):
+    robot, guard, report, _ = guarded
+    robot.state_value.update(holding_probe=None, holding_damping=None)
+    del robot.state_value["extra"]["position_integral"]
+    del robot.state_value["extra"]["motor_mapping"]
+    guard.arm(robot)
+    robot.stop()
+    guard.finish(robot)
+    assert report["motor_velocity_guard"]["status"] == "restored"
+    assert robot.values[motion_guard.SETTING] is None
+    assert robot.state_value["target_positions"] == [0.1] * 6
+
+
+def test_cleanup_waits_when_restored_settings_precede_ros_state(guarded, monkeypatch):
+    robot, guard, report, _ = guarded
+    guard.arm(robot)
+    stale = robot.state()
+    original_state = robot.state
+    stale_reads = []
+
+    def state():
+        if robot.values[motion_guard.SETTING] is None and len(stale_reads) < 2:
+            stale_reads.append(True)
+            return copy.deepcopy(stale)
+        return original_state()
+
+    monkeypatch.setattr(robot, "state", state)
+    guard.finish(robot)
+    assert len(stale_reads) == 2
+    assert report["motor_velocity_guard"]["status"] == "restored"
+    assert [action[1] for action in robot.actions] == [
+        {motion_guard.SETTING: 0.15},
+        {motion_guard.SETTING: None},
+    ]
 
 
 @pytest.mark.parametrize("when", ["during_observation", "after_clear"])
@@ -514,3 +552,95 @@ def test_legacy_plan_and_passive_observation_do_not_configure_monitor(
 def test_invalid_velocity_limit_rejected_before_hardware(tmp_path, monkeypatch, limit, acquisition):
     with pytest.raises(ValueError, match="motor velocity limit"):
         make_sampler(tmp_path, monkeypatch, Robot(), acquisition, limit)
+
+
+def test_stop_waits_for_native_ack_of_frozen_tracking_target(guarded, monkeypatch):
+    robot, guard, report, _ = guarded
+    guard.arm(robot)
+    target = robot.state_value["target_positions"][:]
+    robot.state_value["extra"]["motor_mapping"]["actuator_target"] = target
+    old = target[:]
+    old[-1] += 0.000004
+    original_state = robot.state
+    calls = []
+
+    def state():
+        value = original_state()
+        calls.append(True)
+        if len(calls) <= 2:
+            value["extra"]["driver"]["mit_target"] = old
+        return value
+
+    monkeypatch.setattr(robot, "state", state)
+    guard.finish(robot)
+    record = report["motor_velocity_guard"]
+    assert [s["acknowledged"] for s in record["stop_acknowledgement"]] == [False, False, True]
+    assert record["status"] == "restored"
+    assert len(robot.actions) == 2  # Arm and clear only; no command retry.
+
+
+@pytest.mark.parametrize("field", ["mit_target_velocity", "mit_target_torque"])
+def test_stop_waits_for_native_zero_command_acknowledgement(guarded, monkeypatch, field):
+    robot, guard, report, _ = guarded
+    guard.arm(robot)
+    original_state = robot.state
+    reads = []
+
+    def state():
+        value = original_state()
+        reads.append(True)
+        if len(reads) <= 2:
+            value["extra"]["driver"][field][0] = 0.0001
+        return value
+
+    monkeypatch.setattr(robot, "state", state)
+    guard.finish(robot)
+    record = report["motor_velocity_guard"]
+    assert [s["acknowledged"] for s in record["stop_acknowledgement"]] == [False, False, True]
+    assert record["status"] == "restored"
+    assert len(robot.actions) == 2
+
+
+@pytest.mark.parametrize("failure", ["missing_ack", "changed_declaration"])
+def test_stop_ack_wait_retains_monitor_on_timeout_or_changed_command(guarded, monkeypatch, failure):
+    robot, guard, report, _ = guarded
+    guard.arm(robot)
+    target = robot.state_value["target_positions"][:]
+    target[-1] += 0.000004
+    robot.state_value["extra"]["motor_mapping"]["actuator_target"] = target
+    original_state = robot.state
+    calls = []
+
+    def state():
+        value = original_state()
+        calls.append(True)
+        if failure == "changed_declaration" and len(calls) > 1:
+            value["extra"]["motor_mapping"]["actuator_target"][-1] += 0.000004
+        return value
+
+    monkeypatch.setattr(robot, "state", state)
+    with pytest.raises(motion_guard.GuardFault, match="changed|timed out"):
+        guard.finish(robot)
+    assert report["motor_velocity_guard"]["restore_required"]
+    assert len(robot.actions) == 1
+
+
+def test_stop_reconciliation_uses_current_server_state_when_publication_lags(guarded, monkeypatch):
+    robot, guard, report, _ = guarded
+    guard.arm(robot)
+    current = robot.state
+    stale = robot.state()
+    stale.update(mode="movel", motion={"id": "previous", "status": "running"})
+    reads = []
+
+    def query_state():
+        reads.append(True)
+        return current()
+
+    monkeypatch.setattr(robot, "query_state", query_state, raising=False)
+    monkeypatch.setattr(robot, "state", lambda: copy.deepcopy(stale))
+    guard.finish(robot)
+    assert len(reads) > 5
+    assert report["motor_velocity_guard"]["stop_state_source"] == "transactional read"
+    assert report["motor_velocity_guard"]["status"] == "restored"
+    assert len(robot.actions) == 2

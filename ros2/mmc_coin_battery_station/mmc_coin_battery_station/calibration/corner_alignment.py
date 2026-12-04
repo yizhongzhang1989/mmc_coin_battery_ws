@@ -27,6 +27,82 @@ def checked_file(definition):
     return path
 
 
+def marker_center_reference(reference, marker_id):
+    """Resolve one detected marker from frozen native geometry, never pixel averaging."""
+    sequence = reference["corner_sequence"]
+    corners = sequence["corners"]
+    target = reference["target"]
+    if (
+        reference.get("task") != "marker_center_touch"
+        or reference.get("status") != "candidate_only"
+        or type(marker_id) is not int
+        or not 0 <= marker_id < len(corners) // 4
+        or len(corners) % 4
+        or [row["index"] for row in corners] != list(range(len(corners)))
+        or sequence["pattern"]["pattern_id"] != "grid_board"
+        or sequence["pattern_sha256"] != reference["pattern_sha256"]
+        or sequence["order"] != "camera_calibration_toolkit.generate_object_points"
+        or sequence["units"] != "m"
+        or target is None
+        or target["marker_id"] != marker_id
+        or target["frame"] != "board"
+    ):
+        raise ValueError("marker target must match a frozen native grid identity")
+    indices = list(range(marker_id * 4, marker_id * 4 + 4))
+    geometry = np.array([corners[i]["board_point_m"] for i in indices], dtype=float)
+    proposed = np.asarray(target["board_point_m"], dtype=float)
+    if (
+        geometry.shape != (4, 3)
+        or proposed.shape != (3,)
+        or not np.isfinite(geometry).all()
+        or not np.isfinite(proposed).all()
+        or not np.allclose(proposed, geometry.mean(axis=0), rtol=0, atol=1e-8)
+    ):
+        raise ValueError("marker center differs from frozen native board geometry")
+    for role in ("wrist", "fixed"):
+        observation = reference["cameras"][role]["observation"]
+        ids = observation.get("corner_indices", [])
+        if (
+            observation["pattern_sha256"] != reference["pattern_sha256"]
+            or len(ids) != len(set(ids))
+            or not set(indices).issubset(ids)
+        ):
+            raise ValueError("marker reference requires four identified corners in both cameras")
+        objects = np.asarray(observation["object_points_m"], dtype=float)
+        if objects.shape != (len(ids), 3) or not np.allclose(
+            objects[[ids.index(i) for i in indices]], geometry, rtol=0, atol=1e-8
+        ):
+            raise ValueError("marker observation geometry differs from native board")
+    return geometry.mean(axis=0)
+
+
+def require_marker_visible(observation, marker_id, pattern_sha256, image_size):
+    """Require the selected top-view marker before each alignment decision."""
+    ids = observation.get("corner_indices", [])
+    if (
+        observation.get("found") is not True
+        or observation.get("pattern_sha256") != pattern_sha256
+        or observation.get("image_size") != image_size
+        or len(ids) != len(set(ids))
+        or not set(range(marker_id * 4, marker_id * 4 + 4)).issubset(ids)
+    ):
+        raise AcquisitionFault(
+            "selected marker disappeared or top-view identity/resolution changed"
+        )
+
+
+def checked_marker_board(plan, calibration):
+    """Check the frozen target against the detector before opening runtime clients."""
+    config = plan.get("corner_alignment", {})
+    if "native_marker_id" not in config:
+        return None
+    reference = json.loads(checked_file(config["target_reference"]).read_text())
+    marker_center_reference(reference, config["native_marker_id"])
+    if calibration.ordered_corners() != reference["corner_sequence"]:
+        raise ValueError("marker reference differs from the current native board geometry")
+    return reference
+
+
 def load_corner_inputs(plan):
     """Validate frozen evidence and bounds without opening hardware."""
     config = plan["corner_alignment"]
@@ -76,7 +152,22 @@ def load_corner_inputs(plan):
     mount = np.asarray(camera["hand_eye"]["cam2end_matrix"])
     if not np.allclose(mount[:3, :3] @ model["contact_axis_camera"], [0, 0, 1], atol=1e-6):
         raise ValueError("contact candidate axis differs from tool-axis probe")
-    if "native_corner_index" in config:
+    if "native_marker_id" in config:
+        if (
+            plan.get("sampling_mode") != "marker_contact"
+            or any(key in config for key in ("native_corner_index", "marker_id", "corner_index"))
+            or config.get("require_complete_sequence", False)
+        ):
+            raise ValueError("marker contact must name one marker center, without corner selection")
+        if any(
+            any(key in entry for key in ("native_corner_index", "native_marker_id"))
+            for entry in plan["waypoints"]
+        ):
+            raise ValueError("marker contact waypoints cannot override the frozen target")
+        target = marker_center_reference(reference, config["native_marker_id"])
+    elif plan.get("sampling_mode") == "marker_contact":
+        raise ValueError("marker contact requires native_marker_id")
+    elif "native_corner_index" in config:
         sequence = reference["corner_sequence"]
         corners = sequence["corners"]
         index = config["native_corner_index"]
@@ -185,11 +276,20 @@ class CornerAlignmentSampler(ContactSampler):
         )
         if toolkit.config_sha256 != self.camera["pattern_sha256"]:
             raise ValueError("corner board configuration changed")
+        self.marker_reference = (
+            checked_marker_board(plan, toolkit.calibration)
+            if "native_marker_id" in plan["corner_alignment"]
+            else None
+        )
         self.alignment_active = False
         super().__init__(robot, cameras, toolkit, plan, directory, overview=overview)
         self.report["corner_alignment"] = []
         self.report["physical_corner_centering_verified"] = False
         self.report["controller_frame_installed"] = False
+        if self.marker_reference is not None:
+            self.report["target_kind"] = "marker_center"
+            self.report["native_marker_id"] = plan["corner_alignment"]["native_marker_id"]
+            self.report["physical_marker_centering_verified"] = False
         self.native_targets = None
         if "native_corner_index" in plan["corner_alignment"]:
             reference = json.loads(
@@ -210,6 +310,12 @@ class CornerAlignmentSampler(ContactSampler):
         return image, row
 
     def move(self, pose, label):
+        if "native_marker_id" in self.plan["corner_alignment"]:
+            # Validate the frozen target before the first approach too, not only
+            # after arriving at the local correction pose. Failed observation
+            # exits through the normal owned-stop cleanup; no approach is sent.
+            Sampler.capture(self, {"id": label + "-target-check", "pose": self.state()["tcp_pose"]})
+            self.check_marker_sample(self.report["samples"][-1])
         if not self.plan["corner_alignment"].get("align_current_hold"):
             return super().move(pose, label)
         state = self.state()
@@ -222,6 +328,70 @@ class CornerAlignmentSampler(ContactSampler):
             {"id": label, "hardware_command_sent": False, "measured_pose": state["tcp_pose"]}
         )
         self.save()
+
+    def check_marker_sample(self, sample):
+        require_marker_visible(
+            sample["cameras"]["fixed"]["observation"],
+            self.plan["corner_alignment"]["native_marker_id"],
+            self.camera["pattern_sha256"],
+            self.marker_reference["cameras"]["fixed"]["observation"]["image_size"],
+        )
+
+    def alignment_geometry(self, sample):
+        intrinsics = self.camera["wrist_intrinsics"]
+        model = self.candidate["spring_contact_model"]
+        raw = sample["cameras"]["wrist"]["observation"]
+        if raw["image_size"] != intrinsics["image_size"]:
+            raise AcquisitionFault("corner image resolution changed")
+        observation = filter_board_observation(raw, self.mask)
+        if observation["count"] < 12:
+            raise AcquisitionFault("corner alignment lacks twelve unmasked board corners")
+        fit = estimate_board_pose(
+            observation, intrinsics["camera_matrix"], intrinsics["distortion_coefficients"]
+        )
+        if fit["reprojection_rms_px"] > 1:
+            raise AcquisitionFault("corner board pose exceeds one pixel RMS")
+        geometry = contact_axis_target(
+            fit["board_to_camera"],
+            model["tip_camera_m"],
+            model["contact_axis_camera"],
+            self.target,
+        )
+        if geometry["axis_normal_cosine"] > -0.5:
+            raise AcquisitionFault("contact approach exceeds sixty degrees to the plane")
+        return observation, fit, geometry
+
+    def monitored_move(self, pose, label, reference, *, descent, speed_m_s=None):
+        if descent and "native_marker_id" in self.plan["corner_alignment"]:
+            # Free-spring checks take time after convergence. Recheck the target
+            # and optical alignment immediately before committing to descent.
+            Sampler.capture(
+                self,
+                {"id": label.replace(":", "-") + "-target-check", "pose": self.state()["tcp_pose"]},
+            )
+            sample = self.report["samples"][-1]
+            self.check_marker_sample(sample)
+            _, fit, geometry = self.alignment_geometry(sample)
+            config = self.plan["corner_alignment"]
+            if (
+                geometry["tangential_error_m"] > config["tolerance_m"]
+                or not config["minimum_gap_m"] <= geometry["axial_gap_m"] <= config["maximum_gap_m"]
+            ):
+                raise AcquisitionFault("marker alignment changed before descent")
+            state = self.state()
+            if state["mode"] != "idle" or any(
+                value > bound
+                for value, bound in zip(
+                    pose_distance(state["tcp_pose"], sample["after"]["tcp_pose"]),
+                    (0.0002, 0.002),
+                )
+            ):
+                raise AcquisitionFault("robot changed pose before marker descent")
+            self.report.setdefault("marker_descent_checks", []).append(
+                {"sample_id": sample["id"], "geometry": geometry, "board_pose": fit}
+            )
+            self.save()
+        return super().monitored_move(pose, label, reference, descent=descent, speed_m_s=speed_m_s)
 
     def await_alignment_hold(self, movement):
         # ROS stop acknowledgement can precede its ROS publication. Wait only
@@ -243,7 +413,6 @@ class CornerAlignmentSampler(ContactSampler):
             index = entry.get("native_corner_index", config["native_corner_index"])
             config["native_corner_index"] = index
             self.target = np.asarray(self.native_targets[index]["board_point_m"])
-        intrinsics, model = self.camera["wrist_intrinsics"], self.candidate["spring_contact_model"]
         origin = copy.deepcopy(self.state()["tcp_pose"])
         stable = 0
         self.alignment_active = True
@@ -264,34 +433,21 @@ class CornerAlignmentSampler(ContactSampler):
                         if retry == 3:
                             raise AcquisitionFault("corner observation remained unstable") from exc
                 sample = self.report["samples"][-1]
-                raw = sample["cameras"]["wrist"]["observation"]
-                if raw["image_size"] != intrinsics["image_size"]:
-                    raise AcquisitionFault("corner image resolution changed")
-                observation = filter_board_observation(raw, self.mask)
-                if observation["count"] < 12:
-                    raise AcquisitionFault("corner alignment lacks twelve unmasked board corners")
-                fit = estimate_board_pose(
-                    observation, intrinsics["camera_matrix"], intrinsics["distortion_coefficients"]
-                )
-                if fit["reprojection_rms_px"] > 1:
-                    raise AcquisitionFault("corner board pose exceeds one pixel RMS")
-                geometry = contact_axis_target(
-                    fit["board_to_camera"],
-                    model["tip_camera_m"],
-                    model["contact_axis_camera"],
-                    self.target,
-                )
-                if geometry["axis_normal_cosine"] > -0.5:
-                    raise AcquisitionFault("contact approach exceeds sixty degrees to the plane")
+                if "native_marker_id" in config:
+                    self.check_marker_sample(sample)
+                observation, fit, geometry = self.alignment_geometry(sample)
                 row = {
                     "id": entry["id"],
                     "native_corner_index": config.get("native_corner_index"),
+                    "native_marker_id": config.get("native_marker_id"),
                     "iteration": iteration,
                     "sample_id": sample["id"],
                     "geometry": geometry,
                     "board_pose": fit,
                     "target_directly_observed": (
-                        config["native_corner_index"] in observation.get("corner_indices", [])
+                        True
+                        if "native_marker_id" in config
+                        else config["native_corner_index"] in observation.get("corner_indices", [])
                         if "native_corner_index" in config
                         else config["marker_id"] in observation.get("point_ids", [])
                     ),
