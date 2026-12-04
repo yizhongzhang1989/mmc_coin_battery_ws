@@ -2,7 +2,7 @@
 
 工位入口是 `ros2 launch mmc_coin_battery_station bringup.launch.py`。默认 `mode:=sim`，
 相机显示明确标识的合成图，机器人使用各自仓库的仿真后端；不连接真机，不自动使能。
-现场设备清单在 `ros2/mmc_coin_battery_station/config/workstation.json`，公共编排、
+现场设备清单在 `config/workstation.json`（随仓库提交），公共编排、
 ROS 相机适配、就绪检查和 dashboard 位于 `templates/station_reference`。
 
 ## 顺序与独立入口
@@ -28,8 +28,9 @@ source scripts/env.sh
 ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
 ```
 
-默认 dashboard 为 `http://127.0.0.1:8095`。可在本地复制设备清单，修改端口或设备数组，
-再对所有入口传入同一个 `config:=LOCAL_CONFIG_JSON`。两个控制器使用各自子模块内的 venv；ROS `control_msgs` 须安装到系统或本站开发 overlay。
+默认 dashboard 为 `http://127.0.0.1:8098`。端口、设备数组和共享参数统一修改根目录的 `config/workstation.json`。
+`source scripts/env.sh` 设置 `MMC_STATION_CONFIG` 指向该文件；临时实验仍可显式传入
+`config:=EXPLICIT_CONFIG`。ROS 包内同名文件为相对符号链接，安装后包含同一配置内容。两个控制器使用各自子模块内的 venv；ROS `control_msgs` 须安装到系统或本站开发 overlay。
 路径统一经 `config/dependencies.json` 解析，缺失子模块不会回退外部工作树。总启动不会
 安装软件、改变 CAN 配置或修改相邻仓库。
 

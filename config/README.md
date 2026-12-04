@@ -1,0 +1,34 @@
+# 工位配置
+
+`workstation.json` 是统一工位配置的唯一源码，随 Git 提交。设备清单、ROS namespace、
+话题对应关系、控制台端口、相机采集规格、共享参数及状态服务配置都在此维护。
+当前控制台端口为 8098；launch 的模式仍默认 `sim`，文件位置不自动授权硬件操作。
+
+在仓库环境中：
+
+```bash
+source scripts/env.sh
+ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
+```
+
+环境脚本将 `MMC_STATION_CONFIG` 默认设为本文件的绝对路径；显式 `config:=FILE`
+优先于该默认值。所有启动组应使用同一份配置。配置文件不会自动热重载；修改后需
+重新 launch 相应服务，不能用修改文件代替 ROS 在线参数事务。
+
+`ros2/mmc_coin_battery_station/config/workstation.json` 仅为指向此文件的相对符号链接，
+供现有 ROS 安装布局使用，不维护第二份内容。colcon/pip 安装后，配置内容位于
+`share/mmc_coin_battery_station/config/workstation.json`，无需原仓库也可运行。
+复制包目录单独打包时须保留仓库目录关系，或解引用符号链接；标准 sdist 会带上文件内容。
+
+以下内容不提交到统一配置：
+
+- RTSP 账号、密码等私密值：使用 `config/local/*.env`，配置只记录环境变量名。
+- 用户主目录、运行目录的绝对路径：由启动入口或明确的环境变量解析。
+- Redis 参数快照、反馈与日志：保存在用户状态目录或 `.runtime/`。
+
+Redis 快照默认保存到 `$XDG_STATE_HOME/robot_status/<prefix>/parameters.json`；
+未设置 XDG 时使用 `~/.local/state`。瞬时反馈不写入快照。
+`dependencies.json` 继续负责依赖路径解析；原生驱动保留其专用配置。
+
+当前 Piper 的真机反馈仍使用只读观察入口；机器人故障和控制驱动接管条件见
+[启动说明](../docs/startup.md)。统一配置不清除故障、不使能或移动机器人。

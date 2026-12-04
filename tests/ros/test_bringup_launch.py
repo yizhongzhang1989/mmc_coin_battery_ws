@@ -28,9 +28,7 @@ def unused_port():
 
 def deployment(tmp_path, *, failure=False):
     token = uuid.uuid4().hex
-    config = json.loads(
-        (ROOT / "ros2/mmc_coin_battery_station/config/workstation.json").read_text()
-    )
+    config = json.loads((ROOT / "config/workstation.json").read_text())
     config.update(station_id="test_" + token, startup_timeout_s=8)
     config["dashboard"]["port"] = unused_port()
     config["sensors"] = [dict(config["sensors"][0], env_prefix="UNSET_" + token, env_files=[])]
@@ -173,9 +171,7 @@ def test_sensor_startup_failure_never_starts_robots(tmp_path):
 
 
 def test_readiness_timeout_fails_without_starting_devices(tmp_path):
-    config = json.loads(
-        (ROOT / "ros2/mmc_coin_battery_station/config/workstation.json").read_text()
-    )
+    config = json.loads((ROOT / "config/workstation.json").read_text())
     config.update(station_id="missing_" + uuid.uuid4().hex, startup_timeout_s=0.3)
     path = tmp_path / "missing.json"
     path.write_text(json.dumps(config))

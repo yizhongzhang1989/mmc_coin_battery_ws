@@ -10,7 +10,7 @@ from station_runtime.processes import ComponentLock, require_available_port
 from station_runtime.readiness import Readiness
 from station_runtime.robot_process import command
 
-SITE_CONFIG = Path(__file__).parents[2] / "ros2/mmc_coin_battery_station/config/workstation.json"
+SITE_CONFIG = Path(__file__).parents[2] / "config/workstation.json"
 
 
 def config():

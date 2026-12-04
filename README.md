@@ -7,6 +7,10 @@
 `dashboard.launch.py`、`sensors.launch.py`、`robots.launch.py`，以及按 ID 选择的
 `camera.launch.py`、`robot.launch.py`。默认仿真，不自动使能或运动。
 
+工位统一配置的唯一源码是 [`config/workstation.json`](config/workstation.json)，随仓库提交。
+`source scripts/env.sh` 后，launch 默认读取该文件；凭据留在被忽略的 `config/local/*.env`。
+配置归属与安装方式见 [config/README.md](config/README.md)。
+
 ```bash
 git submodule update --init --recursive
 bash scripts/bootstrap_vision.sh --robot
@@ -16,7 +20,7 @@ source scripts/env.sh
 ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
 ```
 
-Dashboard 默认在 `http://127.0.0.1:8095`，通过 ROS 读取相机和机器人状态，并提供
+Dashboard 默认在 `http://127.0.0.1:8098`，通过 ROS 读取相机和机器人状态，并提供
 工位自检与保持请求。硬件配置、已有服务切换、Piper 底层驱动冷启动限制及旧标定
 命令的 HTTP 迁移缺口详见[启动流程与全面检查](docs/startup.md)。
 

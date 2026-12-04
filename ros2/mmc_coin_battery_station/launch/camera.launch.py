@@ -1,7 +1,6 @@
-from ament_index_python.packages import get_package_share_directory
+from mmc_coin_battery_station.configuration import workstation_config
 from station_runtime.launching import description
 
 
 def generate_launch_description():
-    share = get_package_share_directory("mmc_coin_battery_station")
-    return description("camera", share + "/config/workstation.json")
+    return description("camera", workstation_config())
