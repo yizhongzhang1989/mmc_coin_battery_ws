@@ -1,11 +1,46 @@
 {
   "schema_version": 1,
-  "observed_on": "2026-11-27",
-  "note": "观察记录，不是可复现锁文件；Nero/Piper 工作树有未提交修改。脚本仅读取路径与 Git 元数据。",
+  "note": "本站仅解析已声明的仓库内子模块；Git gitlink 固定版本，dev 用于子模块开发；不回退相邻工作树。",
   "dependencies": [
-    {"name": "nero_control", "local_path": "../nero_control", "submodule_path": "third_party/nero_control", "url": "https://github.com/yizhongzhang1989/nero_control.git", "observed_commit": "c6a83e0604f2d45f115860df4e80ef87805d5d55", "env": "MMC_NERO_CONTROL_PATH", "python_project": "."},
-    {"name": "piper_control", "local_path": "../piper_control", "submodule_path": "third_party/piper_control", "url": "https://github.com/yizhongzhang1989/piper_control.git", "observed_commit": "14f29f8f30fb2f490560fca9b7e363e7fea809a7", "env": "MMC_PIPER_CONTROL_PATH", "python_project": "."},
-    {"name": "robot_application_toolkit", "local_path": "../robot_application_toolkit", "submodule_path": "third_party/robot_application_toolkit", "url": "https://github.com/yizhongzhang1989/robot_application_toolkit.git", "observed_commit": "af69b6a780a1085ee46cccf0bdae860db461c3cf", "env": "MMC_ROBOT_APPLICATION_TOOLKIT_PATH", "python_project": "ros2/robot_application_toolkit"},
-    {"name": "industry_cv", "local_path": "../industry_cv", "submodule_path": "third_party/industry_cv", "url": "https://github.com/yizhongzhang1989/industry_cv.git", "observed_commit": "6ced03de1c3e4170e52d5d3273c1c3419c6174db", "env": "MMC_INDUSTRY_CV_PATH", "python_project": "."}
+    {
+      "name": "nero_control",
+      "submodule_path": "third_party/nero_control",
+      "url": "https://github.com/yizhongzhang1989/nero_control.git",
+      "observed_commit": "a5f3146bdabeda544b22c48d0548db3af2a58c4d",
+      "upstream_branch": "main",
+      "env": "MMC_NERO_CONTROL_PATH",
+      "python_project": ".",
+      "required_submodule": true
+    },
+    {
+      "name": "piper_control",
+      "submodule_path": "third_party/piper_control",
+      "url": "https://github.com/yizhongzhang1989/piper_control.git",
+      "observed_commit": "6f4ab043def46d3bb7c55b294b268d7c7322150a",
+      "env": "MMC_PIPER_CONTROL_PATH",
+      "python_project": ".",
+      "required_submodule": true,
+      "upstream_branch": "main"
+    },
+    {
+      "name": "robot_application_toolkit",
+      "submodule_path": "third_party/robot_application_toolkit",
+      "url": "https://github.com/yizhongzhang1989/robot_application_toolkit.git",
+      "observed_commit": "129ddd1b737b6bea714ed952b7322fd578f15342",
+      "env": "MMC_ROBOT_APPLICATION_TOOLKIT_PATH",
+      "python_project": "ros2/robot_application_toolkit",
+      "required_submodule": true,
+      "upstream_branch": "feat/board-transfer-primitives"
+    },
+    {
+      "name": "industry_cv",
+      "submodule_path": "third_party/industry_cv",
+      "url": "https://github.com/yizhongzhang1989/industry_cv.git",
+      "observed_commit": "7b26c58760d3df2ea7bd1292ea209bdc3e814863",
+      "env": "MMC_INDUSTRY_CV_PATH",
+      "python_project": ".",
+      "required_submodule": true,
+      "upstream_branch": "dev"
+    }
   ]
 }

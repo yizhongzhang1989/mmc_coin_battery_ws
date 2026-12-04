@@ -1,41 +1,70 @@
 # 本地开发与依赖
 
-运行 README 中 bootstrap 后，在 VS Code 打开本目录，选择 `.venv/bin/python`，即可使用“工位：离线自检”调试配置及 test/build/dependencies 任务。`scripts/test.sh` 不启动 ROS 或机器人。
+在 VS Code 打开本仓库，基础只读开发选择 `.venv/bin/python`，标定开发选择
+`.venv-vision/bin/python`。`scripts/test.sh` 不启动机器人。
 
-## 外部依赖保持原位
-
-`python3 scripts/dependencies.py --require-all` 仅读取四个仓库路径、HEAD、dirty 状态。解析顺序为每个依赖专用环境变量 → 已初始化的 `third_party/<name>` → 相邻 `../<name>`。显式环境变量即使指向不存在的目录也不会静默回退。仅报告可用性，不会安装、检出、启动进程或修改依赖。
-
-当前 ROS 观察节点直接使用现有控制器的消息契约，不导入其 Python 包。应用工具库和视觉库预留为按能力接入的依赖，首版核心不强制安装它们。需要开发该适配层时可在开发 venv 中 editable 安装：
+## 子模块是唯一运行来源
 
 ```bash
-uv pip install --python .venv/bin/python -e ../robot_application_toolkit/ros2/robot_application_toolkit -e ../industry_cv
-```
-
-控制器推荐继续使用各自的 venv 和启动脚本，避免把机器人驱动、仿真依赖装入工位核心。它们通过 ROS 进程边界协作；使用相同 `ROS_DOMAIN_ID` 和兼容 RMW。不要把包含嵌套 vendor 的四个仓库整体交给 colcon 自动递归发现，本站构建脚本只列出两个明确包路径。
-
-## ROS 环境
-
-目标 Ubuntu 22.04 / ROS 2 Humble。ROS 依赖为 rclpy、std_msgs、std_srvs、launch_ros、ament_index_python、ament_python；系统未安装时按 ROS 官方安装流程及 rosdep 补齐。核心测试只要求 Python 3.10+。
-
-`bash scripts/build_ros.sh` 构建两个包，`source scripts/env.sh` 加载 ROS 和本站 overlay；默认 domain 42，可事先覆盖。ROS 模式默认只观察，不创建仿真器。按 Nero/Piper 的 README 手动启动 `--backend sim --ros`，分别选择 `/nero`、`/robot`，并确认两边 domain 相同。
-
-只观察单台机器人时，复制 `ros2/mmc_coin_battery_station/config/ros_observe.json` 到 `config/local/`，删除不参与的机器人项，再运行：
-
-```bash
-ros2 launch mmc_coin_battery_station station.launch.py config:=/absolute/path/to/local.json
-```
-
-## 未来转为子模块
-
-这是迁移说明，本次没有执行。待依赖需要的变更正式提交后，在本站执行对应 `git submodule add <manifest.url> <manifest.submodule_path>`，再在子模块中检出验收过的提交，提交 `.gitmodules` 与 gitlink。例如：
-
-```bash
-git submodule add https://github.com/yizhongzhang1989/industry_cv.git third_party/industry_cv
-# 检出实际已验收的 commit 后，再提交子模块指针。
 git submodule update --init --recursive
+python3 scripts/dependencies.py --require-all
+bash scripts/bootstrap.sh
+bash scripts/bootstrap_vision.sh --robot
+bash scripts/bootstrap_controllers.sh
 ```
 
-清单记录的是开发开始时的 HEAD 观察值，Nero/Piper 当时有未提交内容，因此不是依赖锁定或全部验收承诺。切换前记录必要工作树变更并完成接口/现场回归；不能仅固定 HEAD 就声称复现了当前工作树。原相邻目录仍保留，迁移后脚本会优先识别子模块。以后 clone 使用 `--recurse-submodules`。
+依赖只经 `config/dependencies.json` 解析到本站 `third_party/`：
 
-公共 station_runtime 抽取为独立 repo 后按同样方式迁移至 `third_party/station_runtime`，调整构建、安装及测试的路径；本站 import 和现场任务无需变化。当前参考包尚未独立发布。
+| 子模块 | 本轮开发基线 | 工作分支 |
+| --- | --- | --- |
+| `nero_control` | 远端 `main` | `dev` |
+| `piper_control` | 远端 `main` | `dev` |
+| `robot_application_toolkit` | 远端 `feat/board-transfer-primitives` | `dev` |
+| `industry_cv` | 已有视觉开发版本，继续嵌套标定工具库 | 保留现有分支 |
+
+父仓库 gitlink 固定具体提交；`.gitmodules` 中新依赖的 branch 指明上游来源。
+普通 `submodule update --init --recursive` 按 gitlink 检出，不自动跟随远端新提交。
+首次 clone 后如需开发，可在目标子模块执行 `git switch -c dev`，再提交经过验证的修改；
+父仓库随后记录新的 gitlink。发布前必须先让依赖提交在远端可获取。
+
+未初始化子模块不会回退相邻仓库。旧 `MMC_*_PATH` 环境变量若指向不同位置会明确
+失败；指向同一子模块则允许。符号链接也不能把依赖导出本站目录。
+原有工作树只作历史参考，不参与构建、安装、测试或启动。
+
+两个控制器分别安装到各自子模块的 `.venv`；通用应用库安装到这些环境及本站视觉
+环境中。`bootstrap_controllers.sh` 只安装 Python 依赖，不启动 ROS、CAN 或机器人。
+Piper 默认使用自己携带的 `vendor/Piper_workspace`；工位 launch 显式设置这个路径，
+避免继承终端中其它工作树的设置。依赖构建输出和虚拟环境都留在忽略目录。
+
+视觉数值依赖由 `requirements-vision.txt` 固定；通用库不固定现场版本。升级后必须
+比较原始图像检测、独立误差和实际依赖版本，不能仅凭可导入就确认标定有效。
+
+本轮上游基线、回退记录和实际验证范围见[子模块迁移记录](submodules.md)。
+
+## ROS 环境与跨机器人验证
+
+目标 Ubuntu 22.04 / ROS 2 Humble。ROS 依赖包括 rclpy、std_msgs、std_srvs、sensor_msgs、
+control_msgs、launch、launch_ros、ament_index_python 和 ament_python。
+系统依赖通过 ROS 安装流程／rosdep 安装，独立于机器人仓库。当前机器缺少系统
+control_msgs，开发验证使用从 ROS 软件源下载并解包到本站 `.runtime/ros_deps` 的包，
+`scripts/env.sh` 会加载它；不借用相邻控制器的构建目录。新机器推荐安装系统包
+`ros-humble-control-msgs`。
+
+```bash
+bash scripts/build_ros.sh
+source scripts/env.sh
+ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
+```
+
+默认清单同时包含 Nero 和 Piper；通用运行时不根据机器人型号分派工艺逻辑。
+控制器模块、命名空间、参数、端口和设备路径由清单声明。可用单设备 launch 分别
+检查它们，也可以总启动验证两者。隔离测试还使用同一应用客户端和 ROS 遥操契约
+验证两种仿真后端；型号专用诊断能力仍需能力检查，不推断所有扩展接口相同。
+
+Piper 原生驱动需要时在其子模块内执行 `bash scripts/build_vendor.sh`；Nero 硬件 SDK
+按子模块 README 安装。构建不是使能或启动。不要把全部嵌套 vendor 交给本站 colcon
+自动扫描；`scripts/build_ros.sh` 只列出本站两个明确包路径。
+分组启动、硬件限制和旧 HTTP 命令迁移范围见[启动说明](startup.md)。
+
+公共参考包仍位于 `templates/station_reference`；未来独立后可迁入子模块，本站
+import 与现场任务不应因此变化。

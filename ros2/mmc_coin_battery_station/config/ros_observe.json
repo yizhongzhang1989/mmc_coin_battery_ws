@@ -4,7 +4,13 @@
   "mode": "ros_observe",
   "feedback_timeout_s": 0.5,
   "robots": [
-    {"robot_id": "arm_nero", "namespace": "/nero"},
-    {"robot_id": "arm_piper", "namespace": "/robot"}
+    {
+      "robot_id": "arm_nero",
+      "namespace": "/nero"
+    },
+    {
+      "robot_id": "arm_piper",
+      "namespace": "/robot"
+    }
   ]
 }

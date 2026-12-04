@@ -1,0 +1,5 @@
+# Site calibration numerics, matching the reviewed native report environment.
+# Generic industry_cv supports other versions; changing these requires comparison.
+numpy==1.26.4
+opencv-python-headless==4.11.0.86
+scipy==1.15.3

@@ -11,7 +11,7 @@ jobs:
       - run: |
           python -m venv .venv
           .venv/bin/pip install -r requirements-dev.txt -e templates/station_reference/ros2/station_runtime -e ros2/mmc_coin_battery_station
-      - run: bash scripts/test.sh
+      - run: bash scripts/test.sh -rs
       - run: |
           .venv/bin/python -m build --wheel --outdir dist templates/station_reference/ros2/station_runtime
           .venv/bin/python -m build --wheel --outdir dist ros2/mmc_coin_battery_station
@@ -20,3 +20,37 @@ jobs:
           cd /tmp
           /tmp/station-wheel-check/bin/station-cli self-check
           /tmp/station-wheel-check/bin/station-cli plan board_to_board
+  vision:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: |
+          python -m pip install -r requirements-dev.txt -r requirements-vision.txt -e 'third_party/industry_cv[dev,calibration,reconstruction]'
+          python -m pip install -e 'third_party/robot_application_toolkit/ros2/robot_application_toolkit[calibration]'
+          python -m pip install -e templates/station_reference/ros2/station_runtime -e ros2/mmc_coin_battery_station
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest third_party/industry_cv/tests -q
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/unit tests/vision -q
+          python -m build --wheel --outdir /tmp/vision-wheels third_party/industry_cv
+          python -m pip install --force-reinstall --no-deps /tmp/vision-wheels/*.whl
+          python third_party/industry_cv/scripts/check_installation.py --calibration
+  controllers:
+    runs-on: ubuntu-22.04
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          submodules: recursive
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.10'
+      - run: |
+          python -m pip install -e 'third_party/robot_application_toolkit/ros2/robot_application_toolkit[calibration]' -e 'third_party/nero_control[dev]' -e 'third_party/piper_control[dev]'
+          PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest third_party/robot_application_toolkit/tests/test_client.py third_party/robot_application_toolkit/tests/test_station_primitives.py -q
+      - working-directory: third_party/nero_control
+        run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/test_controller.py tests/test_api.py tests/test_control_lease.py tests/test_reference_frames.py tests/test_planning.py -q
+      - working-directory: third_party/piper_control
+        run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/test_controller.py tests/test_control_lease.py tests/test_model.py tests/test_planning.py tests/test_settings.py -q

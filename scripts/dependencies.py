@@ -3,24 +3,17 @@
 
 import argparse
 import json
-import os
 import subprocess
+import sys
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
+sys.path.insert(0, str(ROOT / "templates/station_reference/ros2/station_runtime"))
+from station_runtime.dependencies import resolve as resolve_path  # noqa: E402
 
 
 def resolve(item, root=ROOT, environ=None):
-    environ = os.environ if environ is None else environ
-    override = environ.get(item["env"])
-    if override:
-        path = Path(override).expanduser()
-        return path.resolve() if path.is_absolute() else (root / path).resolve()
-    submodule = root / item["submodule_path"]
-    # An empty, uninitialized submodule directory must not hide the local checkout.
-    if (submodule / ".git").exists():
-        return submodule.resolve()
-    return (root / item["local_path"]).resolve()
+    return resolve_path(item, root, environ)
 
 
 def git(path, *args):
