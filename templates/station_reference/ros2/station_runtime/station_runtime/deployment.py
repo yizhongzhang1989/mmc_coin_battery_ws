@@ -12,7 +12,10 @@ NAMESPACE = re.compile(r"/[A-Za-z][A-Za-z0-9_]*(/[A-Za-z][A-Za-z0-9_]*)*")
 
 
 def load_deployment(path):
-    value = json.loads(Path(path).read_text())
+    from robot_runtime_common import ConfigManager
+
+    # Robot command placeholders are expanded after that robot's env files are loaded.
+    value = ConfigManager(path, expand_environment=False).get_all()
     if value.get("schema_version") != 1 or not NAME.fullmatch(value.get("station_id", "")):
         raise ValueError("invalid deployment schema/station_id")
     for key in ("startup_timeout_s", "freshness_s"):
@@ -20,6 +23,13 @@ def load_deployment(path):
         if type(number) not in (int, float) or not math.isfinite(number) or number <= 0:
             raise ValueError(f"invalid {key}")
     dashboard = value["dashboard"]
+    services = value.get("services", {})
+    if not isinstance(services, dict) or not isinstance(
+        services.get("robot_status_redis", {}), dict
+    ):
+        raise ValueError("services must contain a robot_status_redis mapping")
+    if type(services.get("robot_status_redis", {}).get("enabled", False)) is not bool:
+        raise ValueError("robot_status_redis.enabled must be boolean")
     module = value.get("application_module")
     if module is not None and (
         not isinstance(module, str) or not re.fullmatch(r"[A-Za-z_][\w.]*", module)
@@ -28,7 +38,7 @@ def load_deployment(path):
     if dashboard["host"] != "127.0.0.1":
         raise ValueError("dashboard currently supports loopback access only")
     ports = [dashboard["port"]]
-    identifiers = ["dashboard"]
+    identifiers = ["dashboard", "status_store"]
     namespaces = []
     for kind in ("sensors", "robots"):
         if not isinstance(value[kind], list) or not value[kind]:
@@ -38,6 +48,8 @@ def load_deployment(path):
                 raise ValueError("invalid component id")
             identifiers.append(item["id"])
             if kind == "sensors":
+                if not isinstance(item.get("parameters", {}), dict):
+                    raise ValueError("sensor parameters must be a mapping")
                 if item.get("kind") not in {"rtsp", "usb"}:
                     raise ValueError("unsupported camera kind")
                 if not NAME.fullmatch(item.get("frame_id", "")):

@@ -16,7 +16,11 @@ class Readiness:
         self.samples[component] = (self.clock(), message, robot)
 
     def report(self, stage="robots"):
+        if stage == "infrastructure":
+            return {"status_store": self._one("status_store")}
         ids = ["dashboard"]
+        if self.config.get("services", {}).get("robot_status_redis", {}).get("enabled", False):
+            ids.insert(0, "status_store")
         if stage in {"sensors", "robots"}:
             ids += [s["id"] for s in self.config["sensors"]]
         if stage == "robots":

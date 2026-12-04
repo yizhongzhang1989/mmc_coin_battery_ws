@@ -19,6 +19,7 @@ PY
 )"
 projects=(-e "${vision_root}[dev,calibration,reconstruction]"
   -e templates/station_reference/ros2/station_runtime -e ros2/mmc_coin_battery_station)
+while IFS= read -r project; do projects+=(-e "$project"); done < <(python3 scripts/runtime_projects.py --vision)
 if [[ "${1:-}" == "--robot" ]]; then
   robot_root="$(python3 - <<'PY'
 import json

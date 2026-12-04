@@ -26,10 +26,16 @@ def unused_port():
         return sock.getsockname()[1]
 
 
-def deployment(tmp_path, *, failure=False):
+def deployment(tmp_path, *, failure=False, redis_port=None):
     token = uuid.uuid4().hex
     config = json.loads((ROOT / "config/workstation.json").read_text())
     config.update(station_id="test_" + token, startup_timeout_s=8)
+    config["services"] = {"robot_status_redis": {"enabled": redis_port is not None, "web_port": 0}}
+    if redis_port is not None:
+        config["shared"] = {"parameters": {"redis_port": redis_port}}
+        config["services"]["robot_status_redis"].update(
+            auto_save_file_path=str(tmp_path / "parameters.json"), save_interval_s=0.1
+        )
     config["dashboard"]["port"] = unused_port()
     config["sensors"] = [dict(config["sensors"][0], env_prefix="UNSET_" + token, env_files=[])]
     # HTTP ports are shared across DDS domains; isolate the camera's dashboard too.
@@ -152,6 +158,68 @@ def test_full_launch_waits_for_images_and_exposes_ros_stop(tmp_path):
         )
         with urllib.request.urlopen(request, timeout=5) as response:
             assert json.load(response)["message"] == "test fixture stop acknowledged"
+        # Add an unrelated standard sensor after dashboard/application have started.
+        import rclpy
+        from rclpy.context import Context
+        from rclpy.executors import SingleThreadedExecutor
+        from rclpy.node import Node
+        from rclpy.qos import qos_profile_sensor_data
+        from sensor_msgs.msg import Temperature
+        from station_runtime.devices import topic_endpoint
+        from station_runtime.ros_devices import DeviceAnnouncer
+        from std_msgs.msg import String
+
+        context = Context()
+        rclpy.init(context=context)
+        node = Node("late_temperature", context=context)
+        executor = SingleThreadedExecutor(context=context)
+        executor.add_node(node)
+        topic = "/" + config["station_id"] + "/ambient_temperature"
+        publisher = node.create_publisher(Temperature, topic, qos_profile_sensor_data)
+        statuses = []
+        node.create_subscription(
+            String,
+            "/" + config["station_id"] + "/status",
+            lambda m: statuses.append(json.loads(m.data)),
+            1,
+        )
+        announce = DeviceAnnouncer(
+            node,
+            dict(
+                station_id=config["station_id"],
+                id="ambient",
+                kind="sensor",
+                mode="sim",
+                topics={"temperature": topic_endpoint(topic, "sensor_msgs/msg/Temperature")},
+            ),
+        )
+        try:
+            deadline = time.monotonic() + 5
+            while time.monotonic() < deadline:
+                message = Temperature(temperature=22.0)
+                message.header.stamp = node.get_clock().now().to_msg()
+                publisher.publish(message)
+                executor.spin_once(timeout_sec=0.03)
+                with urllib.request.urlopen(url + "/api/state", timeout=3) as response:
+                    state = json.load(response)
+                if state["components"].get("ambient", {}).get("ready") and any(
+                    s.get("devices", {})
+                    .get("ambient", {})
+                    .get("topics", {})
+                    .get("temperature", {})
+                    .get("fresh")
+                    for s in statuses
+                ):
+                    break
+            else:
+                raise AssertionError("existing dashboard and station did not consume new sensor")
+            assert "ambient" in state["other_sensors"]
+            assert all(s["motion_enabled"] is False for s in statuses)
+        finally:
+            announce.close()
+            executor.shutdown()
+            node.destroy_node()
+            rclpy.shutdown(context=context)
     finally:
         stop_owned_launch(process)
     assert process.returncode == 0, log.read_text()
@@ -195,3 +263,71 @@ def test_readiness_timeout_fails_without_starting_devices(tmp_path):
     )
     assert result.returncode == 2
     assert '"state": "failed"' in result.stdout
+
+
+def test_direct_camera_and_redis_launch_share_live_state_and_persist_parameters(
+    tmp_path, local_redis
+):
+    import rclpy
+    from rcl_interfaces.msg import Parameter, ParameterValue
+    from rcl_interfaces.srv import SetParametersAtomically
+    from robot_status_redis import RedisBackend
+
+    process, log, config, records = deployment(tmp_path, redis_port=local_redis)
+    prefix = f"{config['station_id']}_sim_domain_{os.environ['ROS_DOMAIN_ID']}"
+    store = RedisBackend(port=local_redis, key_prefix=prefix)
+    probe = None
+    try:
+        deadline = time.monotonic() + 15
+        while "STATION READY" not in log.read_text():
+            assert process.poll() is None, log.read_text()
+            assert time.monotonic() < deadline, log.read_text()
+            time.sleep(0.05)
+        text = log.read_text()
+        assert text.index('"stage": "infrastructure", "state": "ready"') < text.index(
+            "STAGE dashboard"
+        )
+        assert all(json.loads(p.read_text())["enabled"] is False for p in records)
+        node_path = "/" + config["station_id"] + "/camera_wrist"
+        deadline = time.monotonic() + 5
+        while True:
+            state = store.get_entry("feedback" + node_path, "state")
+            if state and state["value"]["ready"]:
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert not state["persistent"] and state["value"]["mode"] == "sim"
+        rclpy.init()
+        probe = rclpy.create_node("parameter_probe_" + uuid.uuid4().hex[:8])
+        service = probe.create_client(
+            SetParametersAtomically, node_path + "/set_parameters_atomically"
+        )
+        assert service.wait_for_service(timeout_sec=3)
+        future = service.call_async(
+            SetParametersAtomically.Request(
+                parameters=[
+                    Parameter(name="publish_hz", value=ParameterValue(type=3, double_value=7.0))
+                ]
+            )
+        )
+        rclpy.spin_until_future_complete(probe, future, timeout_sec=3)
+        assert future.result().result.successful
+        deadline = time.monotonic() + 5
+        while True:
+            saved = store.get_entry("parameters" + node_path, "values")
+            if saved and saved["value"]["publish_hz"] == 7.0:
+                break
+            assert time.monotonic() < deadline
+            time.sleep(0.05)
+        assert saved["persistent"]
+    finally:
+        stop_owned_launch(process)
+        if probe:
+            probe.destroy_node()
+            rclpy.shutdown()
+        store.close()
+    assert process.returncode == 0, log.read_text()
+    persisted = json.loads((tmp_path / "parameters.json").read_text())
+    assert any('"publish_hz":7.0' in raw for raw in persisted["entries"].values())
+    assert all(json.loads(raw)["persistent"] for raw in persisted["entries"].values())
+    assert all("feedback" not in key for key in persisted["entries"])

@@ -12,6 +12,7 @@ def main():
 
     parser = argparse.ArgumentParser()
     parser.add_argument("--config", required=True)
+    parser.add_argument("--discovery-mode", choices=["sim", "hardware"], default="hardware")
     args = parser.parse_args(remove_ros_args()[1:])
     config = StationConfig.load(args.config)
     if config.mode != "ros_observe":
@@ -19,7 +20,9 @@ def main():
     rclpy.init()
     node = None
     try:
-        node = StationObservationNode(create_runtime(config))
+        node = StationObservationNode(
+            create_runtime(config), discovery_mode=args.discovery_mode, config_file=args.config
+        )
         rclpy.spin(node)
     except KeyboardInterrupt:
         pass

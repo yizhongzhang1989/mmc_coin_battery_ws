@@ -1,6 +1,5 @@
 """Strict configuration contract shared by station implementations."""
 
-import json
 import math
 import re
 from dataclasses import dataclass
@@ -25,7 +24,17 @@ class StationConfig:
 
     @classmethod
     def load(cls, path: str | Path) -> "StationConfig":
-        return cls.from_dict(json.loads(Path(path).read_text(encoding="utf-8")))
+        from robot_runtime_common import ConfigManager
+
+        data = ConfigManager(path, expand_environment=False).get_all()
+        # Keep the strict station contract; allow the shared parameter sections beside it.
+        return cls.from_dict(
+            {
+                key: value
+                for key, value in data.items()
+                if key not in {"shared", "nodes", "services", "paths"} and not key.startswith("/")
+            }
+        )
 
     @classmethod
     def from_dict(cls, data: dict) -> "StationConfig":

@@ -10,10 +10,16 @@ def generate_launch_description():
     return LaunchDescription(
         [
             DeclareLaunchArgument("config", default_value=share + "/config/ros_observe.json"),
+            DeclareLaunchArgument("mode", default_value="hardware"),
             Node(
                 package="mmc_coin_battery_station",
                 executable="station-node",
-                arguments=["--config", LaunchConfiguration("config")],
+                arguments=[
+                    "--config",
+                    LaunchConfiguration("config"),
+                    "--discovery-mode",
+                    LaunchConfiguration("mode"),
+                ],
                 output="screen",
             ),
         ]

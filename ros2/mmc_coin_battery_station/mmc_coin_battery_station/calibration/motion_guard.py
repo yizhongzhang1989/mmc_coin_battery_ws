@@ -69,7 +69,7 @@ class MotorVelocityGuard:
             guard = state.get("motor_velocity_guard", {})
             self.report["motor_velocity_guard"]["arming_monitor"] = copy.deepcopy(guard)
             self.save()
-            # HTTP acknowledgement can precede the corresponding ROS state.
+            # ROS service acknowledgement can precede the corresponding ROS state.
             # A fresh ROS message may still describe the previous generation,
             # including its historical latched event. It cannot acknowledge or
             # reject this arm request. Wait without sending motion commands.

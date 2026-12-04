@@ -2,14 +2,18 @@
 
 本仓库是三层工业系统中的**第二层：单工位控制系统**。目标是从载料板取下纽扣电池并装入电路板；负责工位任务、传感器数据、工件状态和一台或多台机器人的协同。
 
-工位启动统一使用 ROS：**dashboard → 所有传感器 → 所有机器人控制服务**。
+工位启动统一使用 ROS：**Redis 状态服务 → dashboard → 所有传感器 → 所有机器人控制服务**。
 总入口 `bringup.launch.py` 根据前一阶段的真实就绪状态推进；另有独立的
-`dashboard.launch.py`、`sensors.launch.py`、`robots.launch.py`，以及按 ID 选择的
+`status.launch.py`、`dashboard.launch.py`、`sensors.launch.py`、`robots.launch.py`，以及按 ID 选择的
 `camera.launch.py`、`robot.launch.py`。默认仿真，不自动使能或运动。
 
 工位统一配置的唯一源码是 [`config/workstation.json`](config/workstation.json)，随仓库提交。
 `source scripts/env.sh` 后，launch 默认读取该文件；凭据留在被忽略的 `config/local/*.env`。
 配置归属与安装方式见 [config/README.md](config/README.md)。
+
+默认清单需要已运行的本机 Redis 服务器。相机直接启动 `industry_cv_ros` 的
+`camera_node_rtsp` / `camera_node_usb`；所有节点的配置入口、参数保存与状态生命周期
+见[统一节点配置](docs/node_configuration.md)。
 
 ```bash
 git submodule update --init --recursive
@@ -21,8 +25,16 @@ ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
 ```
 
 Dashboard 默认在 `http://127.0.0.1:8098`，通过 ROS 读取相机和机器人状态，并提供
-工位自检与保持请求。硬件配置、已有服务切换、Piper 底层驱动冷启动限制及旧标定
-命令的 HTTP 迁移缺口详见[启动流程与全面检查](docs/startup.md)。
+工位自检与保持请求。硬件配置、已有服务切换及 Piper 底层驱动冷启动限制详见[启动流程与全面检查](docs/startup.md)。
+
+[相机标定控制台](docs/calibration_console.md) 是 dashboard 默认首页（也可访问 `/calibration`，设备总览在 `/devices`）：按动态 ROS 设备目录
+选择机械臂与相机，查看 3D/板检测、显式示教、记录和重采位姿，并打开工具库原生报告。
+多设备的标定按会话和安装批次逐步增加，不固定某一机械臂或相机组合。
+
+新设备通过 `/<station_id>/devices` 声明标准 ROS 数据 topic；运行中的 dashboard 和
+观察节点自动发现并订阅相机、普通传感器及机器人。现有驱动可使用只读声明适配器，
+接入方式、QoS、冲突与数据失效语义见 [ROS 设备接入](docs/ros_devices.md)。标定命令、租约、设置和恢复通过原生 [ROS 控制事务](docs/ros_control.md)；
+进度和验收范围见[统一框架计划](plans/ros_framework.md)。
 
 主任务入口提供离线自检、ROS 2 状态订阅、自检服务、任务结果、依赖管理和自动测试。**本分支的板到板搬运及生产装配仍未实现**；`cam_calib` 分支另有需显式执行的真机标定采图入口，导入或启动观察程序不使能、不移动机器人。搬运开发保留在 `move_battery`；首个独立工位实验见 [板到板计划](plans/board_to_board.md)。
 

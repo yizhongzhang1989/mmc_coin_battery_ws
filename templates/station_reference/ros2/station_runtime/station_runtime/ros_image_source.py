@@ -4,15 +4,28 @@ import json
 import math
 import threading
 import time
+import uuid
 
 
 class RosImageSource:
-    def __init__(self, topic, health_topic, *, mode="hardware"):
+    def __init__(
+        self,
+        topic,
+        health_topic,
+        *,
+        mode="hardware",
+        config_file=None,
+        config_key="",
+        node_name=None,
+    ):
         if not topic.startswith("/") or not health_topic.startswith("/"):
             raise ValueError("camera topics must be absolute")
         if mode not in {"sim", "hardware"}:
             raise ValueError("camera mode must be sim or hardware")
         self.topic, self.health_topic, self.mode = topic, health_topic, mode
+        self.config_file, self.config_key = config_file, config_key
+        self.node_name = node_name or "station_image_consumer_" + uuid.uuid4().hex[:12]
+        self._parameters = None
         self._condition = threading.Condition()
         self._frame = None
         self._health = None
@@ -26,8 +39,10 @@ class RosImageSource:
         from rclpy.context import Context
         from rclpy.executors import SingleThreadedExecutor
         from rclpy.node import Node
-        from rclpy.qos import qos_profile_sensor_data
+        from rclpy.qos import QoSProfile, ReliabilityPolicy
         from rclpy.signals import SignalHandlerOptions
+        from robot_runtime_common.parameters import ParameterSpec
+        from robot_status_redis.parameters import configure
         from sensor_msgs.msg import Image
         from std_msgs.msg import String
 
@@ -35,14 +50,41 @@ class RosImageSource:
             raise RuntimeError("ROS image subscriber already started")
         self._context = Context()
         rclpy.init(context=self._context, signal_handler_options=SignalHandlerOptions.NO)
-        self._node = Node("station_image_consumer", context=self._context)
-        self._node.create_subscription(Image, self.topic, self._receive, qos_profile_sensor_data)
+        self._node = Node(self.node_name, context=self._context, use_global_arguments=False)
+        self._parameters = configure(
+            self._node,
+            {
+                "image_topic": ParameterSpec(self.topic, choices=(self.topic,)),
+                "health_topic": ParameterSpec(self.health_topic, choices=(self.health_topic,)),
+                "mode": ParameterSpec(self.mode, choices=(self.mode,)),
+                "health_timeout_s": ParameterSpec(2.0, minimum=0.01, maximum=30.0),
+            },
+            config_file=self.config_file,
+            config_key=self.config_key,
+        )
+        self._node.create_subscription(
+            Image,
+            self.topic,
+            self._receive,
+            QoSProfile(depth=1, reliability=ReliabilityPolicy.BEST_EFFORT),
+        )
         self._node.create_subscription(String, self.health_topic, self._receive_health, 1)
         self._executor = SingleThreadedExecutor(context=self._context)
         self._executor.add_node(self._node)
-        self._thread = threading.Thread(target=self._executor.spin, daemon=True)
+        self._thread = threading.Thread(target=self._spin, daemon=True)
         self._thread.start()
         return self
+
+    def _spin(self):
+        from rclpy.executors import ExternalShutdownException
+
+        try:
+            self._executor.spin()
+        except ExternalShutdownException:
+            pass
+        except Exception:
+            if self._context is not None and self._context.ok():
+                raise
 
     def _receive_health(self, message):
         try:
@@ -98,7 +140,8 @@ class RosImageSource:
                     isinstance(health, dict)
                     and health.get("ready") is True
                     and health.get("mode") == self.mode
-                    and time.monotonic() - self._health_received < 2.0
+                    and time.monotonic() - self._health_received
+                    < self._parameters["health_timeout_s"]
                 )
                 if (
                     health_ok
@@ -121,13 +164,11 @@ class RosImageSource:
     def close(self):
         if self._context is None:
             return
-        import rclpy
-
         self._executor.shutdown(timeout_sec=2)
         self._thread.join(timeout=2)
+        self._parameters.close()
         self._node.destroy_node()
-        if self._context.ok():
-            rclpy.shutdown(context=self._context)
+        self._context.try_shutdown()
         self._context = None
 
     def __enter__(self):

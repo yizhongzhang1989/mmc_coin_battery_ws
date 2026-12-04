@@ -115,7 +115,7 @@ def record(robot, camera, directory, *, duration_s=120, frame_interval_s=0.15):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--plan", required=True, help="local robot URL and namespace configuration")
+    parser.add_argument("--plan", required=True, help="local ROS namespace and camera topics")
     parser.add_argument("--directory", required=True)
     parser.add_argument("--duration", type=float, default=120)
     parser.add_argument("--decoder-threads", type=int)
@@ -126,7 +126,7 @@ def main():
     from robot_application_toolkit.ros_state import RosRobotClient
 
     with ExitStack() as stack:
-        robot = stack.enter_context(RosRobotClient(plan["robot_url"], plan["robot_namespace"]))
+        robot = stack.enter_context(RosRobotClient(namespace=plan["robot_namespace"]))
         camera = stack.enter_context(
             RosImageSource(
                 plan.get("camera_topics", {}).get(

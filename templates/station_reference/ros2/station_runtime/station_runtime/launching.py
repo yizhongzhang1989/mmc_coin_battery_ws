@@ -2,6 +2,7 @@
 
 import os
 import sys
+from pathlib import Path
 
 
 def description(stage, default_config):
@@ -28,8 +29,10 @@ def build(context, stage):
     from launch.actions import ExecuteProcess, LogInfo, RegisterEventHandler
     from launch.event_handlers import OnProcessExit
     from launch.substitutions import LaunchConfiguration
+    from launch_ros.actions import Node
 
-    from .deployment import load_deployment
+    from .deployment import load_deployment, load_environment
+    from .node_parameters import camera_environment, camera_parameters
 
     options = {
         k: LaunchConfiguration(k).perform(context)
@@ -38,6 +41,15 @@ def build(context, stage):
     if options["mode"] not in {"sim", "hardware"}:
         raise ValueError("mode must be sim or hardware")
     config = load_deployment(options["config"])
+    status_service = config.get("services", {}).get("robot_status_redis", {})
+    status_enabled = status_service.get("enabled", False)
+    prefix = f"{config['station_id']}_{options['mode']}_domain_{os.getenv('ROS_DOMAIN_ID', '0')}"
+    environment = {
+        "ROBOT_CONFIG_FILE": str(Path(options["config"]).resolve()),
+        "ROBOT_REDIS_PREFIX": prefix,
+        "ROBOT_PARAMETER_STORE": "redis" if status_enabled else "none",
+        "ROBOT_STATE_STORE": "redis" if status_enabled else "none",
+    }
     if stage in {"camera", "robot"}:
         if not options["id"]:
             raise ValueError("individual component launch requires id:=COMPONENT_ID")
@@ -49,6 +61,7 @@ def build(context, stage):
             cmd=[options["python"], "-m", "station_runtime." + module, *common, *arguments],
             name=name,
             output="screen",
+            additional_env=environment,
             sigterm_timeout="8",
             sigkill_timeout="3",
         )
@@ -67,13 +80,20 @@ def build(context, stage):
         return [RegisterEventHandler(OnProcessExit(target_action=node, on_exit=failed)), node]
 
     def dashboard():
-        actions = owned(process("ros_dashboard", [], "station_dashboard"))
+        actions = owned(
+            process(
+                "ros_dashboard",
+                ["--workspace", options["workspace"], "--dependencies", options["dependencies"]],
+                "station_dashboard",
+            )
+        )
         if config.get("application_module"):
             actions += owned(
                 ExecuteProcess(
                     cmd=[options["python"], "-m", config["application_module"], *common],
                     name="station_application",
                     output="screen",
+                    additional_env=environment,
                 )
             )
         return actions
@@ -84,12 +104,25 @@ def build(context, stage):
         if not selected:
             raise ValueError("unknown sensor id")
         for sensor in selected:
+            if options["mode"] == "hardware":
+                load_environment(sensor.get("env_files", []), options["workspace"])
+            parameters = camera_parameters(config, sensor, options["mode"], options["config"])
             actions += owned(
-                process(
-                    "ros_camera",
-                    ["--id", sensor["id"], "--workspace", options["workspace"]],
-                    sensor["id"],
+                Node(
+                    package="industry_cv_ros",
+                    executable="camera_node_" + sensor["kind"],
+                    name="camera_" + sensor["id"],
+                    namespace="/" + config["station_id"],
+                    prefix=[options["python"]],
+                    parameters=[parameters],
+                    output="screen",
+                    sigterm_timeout="12",
+                    sigkill_timeout="3",
+                    additional_env={**environment, **camera_environment(parameters)},
                 )
+            )
+            actions += owned(
+                process("ros_device", ["--id", sensor["id"]], sensor["id"] + "_discovery")
             )
         return actions
 
@@ -102,20 +135,61 @@ def build(context, stage):
         return [
             action
             for robot in selected
-            for action in owned(
-                process(
-                    "robot_process",
-                    ["--dependencies", options["dependencies"], "--id", robot["id"]],
-                    robot["id"],
+            for action in (
+                owned(
+                    process(
+                        "robot_process",
+                        ["--dependencies", options["dependencies"], "--id", robot["id"]],
+                        robot["id"],
+                    )
                 )
+                + owned(process("ros_device", ["--id", robot["id"]], robot["id"] + "_discovery"))
             )
         ]
 
+    def status():
+        if not status_enabled:
+            raise ValueError(
+                "services.robot_status_redis.enabled must be true to launch status service"
+            )
+        state_root = Path(os.getenv("XDG_STATE_HOME", str(Path.home() / ".local/state")))
+        parameters = {
+            "config_file": str(Path(options["config"]).resolve()),
+            "config_key": "services.robot_status_redis",
+            "mode": options["mode"],
+            "auto_save_file_path": str(state_root / "robot_status" / prefix / "parameters.json"),
+            "web_port": 0,
+            **{k: v for k, v in status_service.items() if k != "enabled"},
+        }
+        # Mode is a launch identity, never selected by a saved parameter.
+        parameters["mode"] = options["mode"]
+        return owned(
+            Node(
+                package="robot_status_redis",
+                executable="robot_status_redis",
+                name="status_store",
+                namespace="/" + config["station_id"],
+                prefix=[options["python"]],
+                parameters=[parameters],
+                output="screen",
+                additional_env=environment,
+                remappings=[
+                    (
+                        "robot_status/health",
+                        f"/{config['station_id']}/components/status_store/health",
+                    )
+                ],
+            )
+        )
+
     if stage != "all":
-        return {"dashboard": dashboard, "sensors": sensors, "robots": robots}[stage]()
+        return {"dashboard": dashboard, "sensors": sensors, "robots": robots, "status": status}[
+            stage
+        ]()
     if options["id"]:
         raise ValueError("aggregate bringup must include the complete configured station")
-    gates = {phase: gate(phase) for phase in ("dashboard", "sensors", "robots")}
+    phases = (["infrastructure"] if status_enabled else []) + ["dashboard", "sensors", "robots"]
+    gates = {phase: gate(phase) for phase in phases}
 
     def advance(phase):
         def callback(event, launch_context):
@@ -123,6 +197,8 @@ def build(context, stage):
                 return []
             if event.returncode != 0:
                 raise RuntimeError(f"{phase} readiness failed; later stages were not started")
+            if phase == "infrastructure":
+                return [LogInfo(msg="STAGE dashboard"), *dashboard(), gates["dashboard"]]
             if phase == "dashboard":
                 return [LogInfo(msg="STAGE sensors"), *sensors(), gates["sensors"]]
             if phase == "sensors":
@@ -134,9 +210,9 @@ def build(context, stage):
     return [
         *(
             RegisterEventHandler(OnProcessExit(target_action=gates[p], on_exit=advance(p)))
-            for p in ("dashboard", "sensors", "robots")
+            for p in phases
         ),
-        LogInfo(msg="STAGE dashboard"),
-        *dashboard(),
-        gates["dashboard"],
+        LogInfo(msg="STAGE " + phases[0]),
+        *(status() if status_enabled else dashboard()),
+        gates[phases[0]],
     ]

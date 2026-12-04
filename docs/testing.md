@@ -4,6 +4,35 @@
 浏览器测试通过。两个包的 sdist/wheel 在仓库外构建安装，确认安装后的配置内容与
 根目录一致、无外部符号链接依赖；源码环境默认使用根目录，安装环境使用包内资源。
 
+2026-12-04 真机重新 launch 时修复端口预检将 TCP `TIME_WAIT` 当作监听服务的问题。
+174 项核心检查及 13 项隔离 DDS/浏览器测试通过；回归使用真实 TCP 连接，验证正常
+关闭后允许重启、已有监听者仍拒绝。机械臂原有故障状态不因重启而清除。
+
+通用相机、统一参数与 Redis 迁移的当前验收见[统一节点计划](../plans/unified_nodes.md)：
+本站 173 项、隔离 DDS/浏览器 13 项、新包 21 项、视觉核心 106 项通过；9 个 wheel
+及 8 个 ROS 包完成仓库外安装验证。三路真机原图另通过 30 秒连续接收检查。
+下列数字保留各历史阶段的实际范围。
+
+2026-12-04 的标定控制台验收：170 项核心、31 项视觉、46 项机器人应用库测试，以及
+显式开启完整浏览器流程的 11 项隔离 DDS 测试通过。三包 ROS 构建、三个干净源 wheel
+仓库外安装及安装后 DDS 调用通过。完整范围、失败路径及硬件未验收项见
+[控制台验收](../plans/calibration_console.md)。以下 ROS 框架数字是本轮之前的阶段记录。
+
+2026-12-04 的 ROS 框架改动：本站单元测试 170 项、视觉集成 17 项与隔离 DDS 187
+的 11 项测试通过，显式开启 Playwright 浏览器验收。动态接入覆盖消费者不重启接入
+新相机/温度传感器/机器人、晚加入订阅、重复设备 ID、声明过期及数据停发；另验证
+错误类型、缺少消息包、坏图像/机器人消息、旧时间戳和模式拒绝。总启动测试验证
+dashboard 和本站状态动态更新，浏览器显示四路预览并完成新增机器人的保持请求。
+控制测试直接使用 Nero/Piper 实际仿真后端，禁止 HTTP，覆盖租约竞争、实测运动终态、
+参数 revision、停止、过期、迟到响应与服务重启；两台控制器原有 action/stream 测试
+各 1 项通过。工具库事务与原客户端测试共 19 项通过，其中新增事务单元测试 13 项。
+
+三个 ROS 包构建与干净源 wheel 仓库外安装通过；自定义接口另在仓库外构建安装，
+并在 domain 188 用安装后的客户端/服务完成 DDS 调用，确认模块来自仓库外安装。
+安装后的只读 CLI、dashboard、7 个 launch 文件及 Cyclone DDS 配置检查通过。
+逐项完成审计见[统一框架计划](../plans/ros_framework.md)；真机服务未切换，这些结果
+不是硬件或运动精度验收。
+
 最新子模块迁移、跨机器人测试与原生测试隔离问题见[迁移验证记录](submodules.md)。
 
 通用视觉重建使用独立的 `vision` CI job：初始化嵌套子模块、安装标定与重建 extra，
@@ -20,24 +49,24 @@
 不需要安装 SDK 或连接硬件；完整 ROS 契约仍由隔离 DDS 本地验证。
 运动监测核心测试不依赖相机和机器人库，只有采样器集成使用可选依赖 fixture。
 
-当前完整本站单元测试 160 项通过，视觉库与本站集成测试 122 项通过。
+此前视觉重建阶段的本站单元测试 160 项通过，视觉库与本站集成测试 122 项通过。
 覆盖三种工具库标定板的全部角点顺序、遗漏/乱序拒绝、独立位姿组合、已知接触参数
 恢复和复制帧不增强约束。真实静止图像的板位姿回放也已执行；尚无完整实物角点访问。
 渲染评估另覆盖解析可知的 PSNR/SSIM、遮罩边缘窗口、缺失视角、非法像素网格和汇总
 权重，并已在真实留出图片及仓库外安装的 wheel 中复核。
 
-ROS 启动编排另通过 6 项隔离 DDS 测试：使用本地假控制器和合成图像，覆盖三阶段
+此前 ROS 启动编排通过 6 项隔离 DDS 测试：使用本地假控制器和合成图像，覆盖三阶段
 就绪顺序、ROS 自检与保持服务、图像时效和模式、传感器失败时禁止后续阶段、超时
 及正常退出清理。实际 Nero/Piper 仿真后端也完成三相机总启动、浏览器检查、组件
 退出故障注入和正常关闭，未使能机器人；这些结果不表示硬件已验收。
-两个 ROS 包构建成功，两个 wheel 在仓库外干净环境安装后可导入（不需要 ROS 或
+当时两个 ROS 包构建成功，两个 wheel 在仓库外干净环境安装后可导入（不需要 ROS 或
 视觉库）、运行只读 CLI，并包含 dashboard 页面、设备清单和全部 7 个 launch 文件。
-启动契约及未迁移的 HTTP 命令见[启动流程检查](startup.md)。
+当前启动契约与 ROS 控制迁移情况见[启动流程检查](startup.md)。
 
 历史曝光/对焦和解码线程记录仍保留供读取。当前采图入口不支持写入这些实验设置，
 会在连接硬件前拒绝；下文对应生命周期说明仅描述历史实现与既有记录。
 
-监测启动回归覆盖 HTTP 响应先于 ROS 新代次状态：旧事件仅导致等待，始终不能授权
+监测启动回归覆盖设置响应先于 ROS 新代次状态：旧事件仅导致等待，始终不能授权
 运动；所请求代次的新事件、其它代次和确认超时仍失败。原有停止/恢复条件不变。
 
 用户所说的工位“单元测试”包含离线运动实验和系统验证。这里将其与纯软件单元测试区分：板到板搬运属于独立工位场景测试，需要分阶段接入 mock、仿真和现场硬件，但始终不要求厂级系统在线。
@@ -46,7 +75,7 @@ ROS 启动编排另通过 6 项隔离 DDS 测试：使用本地假控制器和�
 | --- | --- | --- | --- |
 | 核心单元测试 | Python，无 ROS/外部 repo | 已实现 | 配置拒绝、多机器人反馈、超时、异常与任务拒绝 |
 | ROS 契约/传输 | ROS DDS + 本地假发布者 | 已实现 | 真消息订阅、自检服务、状态发布、失联与坏数据 |
-| 控制器仿真集成 | Nero/Piper sim | 启动、自检和停止路径已验证；运动待实现 | 顺序就绪、故障清理；轨迹接受/结果/取消待验收 |
+| 控制器仿真集成 | Nero/Piper sim | 启动、动态接入、控制事务和恢复已验证；生产任务未实现 | 顺序就绪、租约竞争、运动终态/取消、超时和故障清理 |
 | 感知回放 | industry_cv + 已知图像/标定夹具 | 标定与渲染回放已有验证；物料任务待实现 | 检测稳定、坐标一致性、空板/遮挡/无效标定 |
 | 独立硬件运动 | 机器人、夹具、工具、传感器 | 计划 | 先空载，再单电池板到板，再连续搬运 |
 | 完整本站系统 | 上述设备 + 厂级假客户端 | 计划 | 任务生命周期、断线、恢复、生产入口一致性 |
@@ -58,19 +87,59 @@ bash scripts/bootstrap.sh
 bash scripts/test.sh
 ```
 
-隔离 ROS 测试，命名空间随机，仅创建假发布者，不调用现有机器人服务：
+隔离 ROS 测试，使用随机命名空间、假发布者和控制器仿真后端，不调用现有机器人服务：
 
 ```bash
-source /opt/ros/humble/setup.bash
+bash scripts/build_ros.sh
+source scripts/env.sh
 ROS_DOMAIN_ID=87 ROS_LOCALHOST_ONLY=1 MMC_TEST_ROS=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
   .venv/bin/python -m pytest tests/ros -q
 ```
 
+完整 ROS 测试还需要 `bootstrap_controllers.sh` 创建的两个控制器环境、视觉环境及
+已构建的 `robot_application_interfaces`。`tests/ros/test_native_station.py` 使用真实
+控制器仿真后端和合成相机，后加相机、温度传感器及另一台 Piper；不打开硬件。
+统一节点集成另需 `redis-server` 可执行文件（或用 `ROBOT_TEST_REDIS_SERVER` 指定）。
+fixture 在随机端口启动独立 Redis，验证直接相机/状态节点 launch、阶段门控、
+参数保存及瞬时反馈不落盘；不使用现场 6379 的数据库。通用包自己的真实 Redis 和
+DDS 测试使用 `ROBOT_TEST_ROS=1`，需先构建 `robot_status_interfaces`。
+浏览器验收在安装 Playwright/Chromium 的测试环境显式开启：
+
+```bash
+ROS_DOMAIN_ID=187 ROS_LOCALHOST_ONLY=1 MMC_TEST_ROS=1 MMC_TEST_BROWSER=1 \
+  PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv/bin/python -m pytest tests/ros -q
+```
+
+标定控制台完整验收另加 `MMC_TEST_CALIBRATION=1`：
+
+```bash
+source scripts/env.sh
+ROS_DOMAIN_ID=187 ROS_LOCALHOST_ONLY=1 MMC_TEST_ROS=1 MMC_TEST_BROWSER=1 \
+  MMC_TEST_CALIBRATION=1 PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 \
+  .venv/bin/python -m pytest tests/ros -q
+PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 .venv-vision/bin/python -m pytest tests/vision -q
+```
+
+这一路会明确使能原生**仿真**机器人，验证拖动/关节示教/ROS Joy 死手、不同位姿采图、
+重采与取消，结束时失能。报告阶段使用 36 个独立渲染视角运行真实工具库，浏览器打开
+原生报告及图片，并验证同一 3D 场景中的相机和板。它们不冒充实物采图或物理精度验收。
+软件坐标测试还覆盖眼在手外、仅内参、多机械臂共享板、安装批次和坐标版本隔离。
+
+测试使用随机工位 ID、namespace 与空闲端口，正常退出清理本次启动的服务。DDS 域
+仍应选空闲值；完整多进程测试需沿用 `scripts/env.sh` 的 Cyclone 配置，不能只 source
+系统 ROS 后依赖较小的默认参与者编号范围。未开浏览器选项时保留同一 ROS/HTTP
+数据与保持服务验证，只省略浏览器渲染；浏览器通过证据必须来自显式开启的运行。
+
 普通 pytest 不自动运行 DDS 测试；显式开启后 ROS 不可用即失败，不能以跳过伪装成功。domain 87 仅为本地测试示例；若已有程序使用它，选择空闲 domain。
 
-安装验证应将两个 wheel 安装到干净 venv，在仓库外执行 `station-cli self-check` 与 `station-cli plan board_to_board`。CI 已配置该检查；ROS 检查目前需本地 ROS 环境，未在 GitHub CI 自动安装 ROS。
+安装验证从干净源目录构建 `station_runtime`、本站与 `robot_application_toolkit`
+三个 wheel，避免工作树遗留的 `build/lib` 混入其它分支模块。装到干净 venv 后，
+在仓库外执行 `station-cli self-check` 与 `station-cli plan board_to_board`，检查包资源；
+自定义 ROS 接口另以非 symlink 方式构建安装，再用安装后的客户端/服务验证 DDS。
+CI 已配置基础两个 wheel 的 CLI 检查；完整 ROS 安装检查目前需本地 ROS 环境，
+未在 GitHub CI 自动安装 ROS。
 
-所有 mock/假发布者结果仅证明软件和消息路径。当前没有机器人轨迹或 PCB 装配验收；
+所有 mock/假发布者结果仅证明软件和消息路径。当前没有生产搬运轨迹或 PCB 装配验收；
 `cam_calib` 分支的真实相机、机器人采图及弹簧接触实验另见
 [标定验证进度](calibration_progress.md)，不代表板到板搬运已验收。
 现场通过条件和失败注入矩阵见 [板到板实验计划](../plans/board_to_board.md)。

@@ -1,10 +1,15 @@
 # 接口、状态与数据约定
 
 ROS 总启动的 `ready` 表示前一阶段已提供新鲜的就绪证据；不要求机器人已使能，
-不代表运动、标定或工艺已验收。Dashboard 先启动，之后是全部传感器和机器人服务。
+不代表运动、标定或工艺已验收。启用的 Redis 状态服务先就绪，然后依次启动
+dashboard、全部传感器和机器人服务。配置与持久化契约见[统一节点配置](node_configuration.md)。
 图像接口、分组 launch、独占规则和超时／退出语义见[启动契约](startup.md)。
 
 ## 已实现 v1 诊断接口
+
+设备动态声明 topic、实例/失效语义和标准数据消息契约见
+[ROS 设备接入](ros_devices.md)。工位状态中的 `devices` 是动态发现的观测结果；
+`diagnostics_ok` 仍只按显式配置的必需机器人计算，不因设备自动发现而授权新动作。
 
 | 入口 | 行为 |
 | --- | --- |
@@ -17,7 +22,7 @@ ROS 总启动的 `ready` 表示前一阶段已提供新鲜的就绪证据；不�
 
 状态含 `schema_version`、`station_id`、`mode`、`motion_enabled=false`、`diagnostics_ok`、每台机器人诊断及 `last_result`。`diagnostics_ok` 只证明当前配置机器人有合法、及时、connected 且无 errors 的反馈。它不判定机器人使能、command_ready、速度稳定、夹具状态、TCP、碰撞或工艺条件。
 
-`motion_enabled=false` 表示本站未提供运动执行能力，不代表外部控制器或实体机器人已经失能；真实机器人使能状态由第三层负责。
+`motion_enabled=false` 描述这个只读诊断/任务分发入口，不代表外部控制器或实体机器人已经失能；真实机器人使能状态由第三层负责。独立标定控制台的显式示教不经过此任务分发器。
 
 任务结果含 `request_id`、`task`、`state`（succeeded/failed/rejected）、`code`、`mode`、`details`。代码为 `OK`、`DIAGNOSTICS_FAILED`、`UNKNOWN_TASK`、`NOT_IMPLEMENTED` 或 `REQUEST_ID_CONFLICT`。命令行成功退出 0，拒绝、诊断失败或输入错误退出 2。计划命令成功只表示读取了计划。
 
@@ -28,6 +33,12 @@ ROS 总启动的 `ready` 表示前一阶段已提供新鲜的就绪证据；不�
 对每个配置 namespace 订阅 `/state`，类型与 QoS 遵循外部统一接口。首版校验 `connected` 布尔值、`errors` 数组、有限非负 `feedback_age`、非空唯一关节名以及等长有限 positions/velocities/efforts 数组；不把目标数组当作测量。
 
 超时使用本机单调时钟；有效年龄为“收到后的经过时间 + 控制器报告的 feedback_age”。达到配置 timeout 即失效。错误数据会覆盖上一次好数据，不继续使用旧的“正常”状态。当前无源时间戳、序列号校验，网络积压/重放无法单靠接收年龄识别；这是诊断接口边界，后续运动门控还需消息时间和端到端反馈校验。
+
+## ROS 控制事务
+
+控制命令与租约、设置、坐标、恢复均经 `N/control` 原生 ROS 服务。参数修订和互锁由
+控制器校验，客户端不重试未知结果、不回退 HTTP。服务实例变化拒绝旧会话，租约
+过期仍由第三层保持并锁存。完整请求字段、错误与恢复语义见 [ROS 控制契约](ros_control.md)。
 
 ## 后续任务契约（草案，尚无 endpoint）
 
@@ -65,6 +76,12 @@ stateDiagram-v2
 采图结果 `captured` 表示实测稳定图像已保存，不表示目标到位、手眼验收、接触或搬运成功。
 视觉修正的 `converged` 只表示相对于已记录板图像的相机位姿通过两次后续观测确认。
 `accepted=false` 的标定仍是候选；误差和未验证项目必须随结果保留。
+
+标定控制台使用相同 ROS 控制事务；打开页面和创建采图会话均不使能机器人。
+示教需逐次明确申请控制权、确认工作区并单独使能。浏览器心跳失效、坐标变化、
+控制权丢失会中断，恢复须显式操作且不续跑。重采只执行已记录并经用户核对的位姿，
+保存新会话和失败事件；相机、板、机器人组合可以逐步增加。会话、时间、拟合/验证、
+共享板身份和安装批次的完整约定见[控制台文档](calibration_console.md)。
 
 `corner_contact` 的 `converged` 仅表示冻结候选轴线与板面的预测交点连续两次满足
 局部误差阈值。目标角点可能被工具遮挡或被保守的工具掩膜排除，此时保存 `target_directly_observed=false`。

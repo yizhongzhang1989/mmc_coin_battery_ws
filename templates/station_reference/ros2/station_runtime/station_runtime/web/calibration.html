@@ -1,0 +1,35 @@
+<!doctype html>
+<html lang="zh-CN"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1">
+<title>相机标定控制台</title><link rel="stylesheet" href="/calibration-assets/web/calibration.css">
+<script type="importmap">{"imports":{"three":"/calibration-assets/vendor/three.module.js","three/addons/":"/calibration-assets/vendor/addons/","three/examples/jsm/":"/calibration-assets/vendor/addons/"}}</script>
+</head><body><main>
+<header><div><span class="eyebrow">MMC · CALIBRATION WORKSPACE</span><h1>相机标定控制台</h1><p class="muted">观察 · 示教 · 采集 · 重采 · 标定</p></div><div class="header-actions"><span id="mode" class="badge">连接中</span><a href="/devices">设备总览 ↗</a><button id="stop" class="danger">停止 / 退出示教</button></div></header>
+<p id="notice" role="status">正在发现 ROS 设备…</p>
+<div class="workspace">
+<section class="scene-panel panel"><div class="section-title"><h2>统一 3D 场景</h2><button id="reset-view" class="quiet">重置视角</button></div><div id="scene"><canvas id="scene-canvas"></canvas><div id="scene-note">等待机器人状态</div></div><div class="scene-legend"><span>● 机器人：实测关节</span><span class="cyan">● 相机：标定变换</span><span class="amber">● 标定板：候选结果</span></div><p id="scene-status" class="muted">未标定设备显示为待定位，不猜测其空间位置。</p></section>
+<aside class="panel"><div class="section-title"><h2>实时观测</h2><span id="board-status" class="badge">尚未选择会话</span></div><img id="board-image" alt="标定板角点观测"><div id="camera-status" class="muted"></div><div id="robot-status" class="status-list"></div></aside>
+</div>
+<nav class="tabs" aria-label="标定流程"><button data-tab="session" class="active">1　设备与会话</button><button data-tab="teaching">2　机器人示教</button><button data-tab="capture">3　采集与重采</button><button data-tab="results">4　标定与报告</button></nav>
+<section id="tab-session" class="panel tab">
+<div class="section-title"><h2>选择本次标定的设备组合</h2><span class="muted">设备列表随 ROS 节点加入更新</span></div>
+<div class="form-grid"><label>机械臂<select id="robot"></select></label><label>相机<select id="camera"></select></label><label>标定方式<select id="calibration-mode"><option value="eye_in_hand">眼在手上 · 相机随末端移动</option><option value="eye_to_hand">眼在手外 · 标定板随末端移动</option><option value="intrinsic">仅相机内参</option></select></label><label>会话名称<input id="session-name" placeholder="例如：腕部相机 / 第一次采集"></label><label>标定板坐标身份<input id="board-frame" value="board_A"></label><label>安装批次<input id="setup-id" value="setup_1"></label></div>
+<p class="muted">只有同一实物、同一安装位置才共用标定板坐标与安装批次。板或相机移动后新建批次。</p>
+<details><summary>标定板参数（单位：m）</summary><textarea id="pattern" rows="12" spellcheck="false" aria-label="标定板参数 JSON"></textarea></details>
+<div class="actions"><button id="create-session">创建采集会话</button><label class="inline-label">继续已有会话<select id="sessions"><option value="">选择会话</option></select></label><button id="select-session" class="quiet">打开会话</button></div><p id="selected-session" class="muted">尚未选择会话</p>
+</section>
+<section id="tab-teaching" class="panel tab" hidden>
+<div class="section-title"><h2>机器人示教</h2><a id="native-dashboard" target="_blank" rel="noopener" hidden>打开机器人控制器 ↗</a></div>
+<p id="capabilities" class="muted"></p><label class="check"><input type="checkbox" id="interlock">已核对所选机械臂、工具和工作区，确认路径无障碍</label>
+<div class="actions"><button id="acquire">申请示教控制权</button><button id="enable" class="quiet">使能机器人</button><button id="disable" class="quiet">失能机器人</button><button id="recover" class="quiet">现场核对后解除中断</button></div>
+<p id="control-status" class="muted">观察不获取控制权，打开页面不会使能机器人。</p>
+<div class="teaching-grid"><div><h3>小步关节示教</h3><div id="joints"></div><p class="muted">每次点击移动 0.02 rad，等待实测运动结束后可再次操作。</p></div><div><h3>拖动与外部示教</h3><div class="actions"><button id="freedrive-on" class="quiet">开启零力拖动</button><button id="freedrive-off" class="quiet">结束拖动并保持</button></div><p id="freedrive-note" class="muted"></p><p class="muted">使用机器人自己的示教控制台前，先退出本页控制权；回到静止状态后再采图。</p><div id="spacemouse-controls"><h3>SpaceMouse 遥控</h3><label>ROS Joy 输入<input id="joy-topic" value="/spacenav/joy"></label><button id="spacemouse" class="quiet">进入 SpaceMouse 示教</button><p id="spacemouse-status" class="muted">先松开左键，再按住左键移动；输入失效即停止速度指令。</p></div></div></div>
+</section>
+<section id="tab-capture" class="panel tab" hidden>
+<div class="section-title"><h2>记录图像与实测位姿</h2><span id="counts" class="badge">0 个观测</span></div>
+<div class="actions"><label class="inline-label">本次图像用途<select id="split"><option value="fit">拟合</option><option value="validation">独立验证</option></select></label><button id="capture">采集当前位置</button><button id="solve">运行标定</button></div><p class="muted">采集前结束拖动并保持静止。保存原分辨率图像、关节、TCP、坐标版本和角点；重复帧不计入有效观测。标定要求至少 30 个拟合观测、6 个独立验证观测。</p>
+<div id="job" class="job" role="status">无运行任务</div>
+<div class="table-scroll"><table><thead><tr><th>选取</th><th>记录</th><th>用途</th><th>实测 TCP / m</th><th>角点</th><th>图像</th></tr></thead><tbody id="samples"></tbody></table></div>
+<details><summary>按记录位姿自动重采</summary><p class="muted">勾选记录并核对顺序、当前起点与工作区。重采将创建新会话，保留原始记录和失败点。</p><div class="form-grid"><label>工作区下界 x, y, z / m<input id="workspace-min" placeholder="现场确认，例如 0.1, -0.2, 0.1"></label><label>工作区上界 x, y, z / m<input id="workspace-max" placeholder="现场确认，例如 0.5, 0.2, 0.6"></label></div><button id="preview-replay" class="quiet">生成并查看重采计划</button><pre id="replay-preview">尚未生成计划</pre><label class="check"><input type="checkbox" id="setup-confirmed">已核对起点、工具、板位、相机安装和整个路径，确认与记录一致</label><button id="replay">执行已核对的重采计划</button></details>
+</section>
+<section id="tab-results" class="panel tab" hidden><div class="section-title"><h2>标定结果与原生报告</h2><span class="badge amber">新结果为待验收候选</span></div><div id="reports"><p class="muted">采集足够的独立观测后运行标定。此处将链接 camera_calibration_toolkit 的原生报告。</p></div><p class="muted">求解成功后，相机和标定板变换进入上方同一 3D 场景。光学拟合误差不等于机器人或 TCP 的物理精度。</p></section>
+</main><script type="module" src="/calibration-assets/web/calibration.js"></script></body></html>

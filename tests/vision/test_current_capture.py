@@ -13,6 +13,7 @@ def plan():
     return {
         "schema_version": 1,
         "purpose": "camera_calibration",
+        "robot_namespace": "/test_robot",
         "workspace_min": [0.2, -0.1, 0.02],
         "workspace_max": [0.4, 0.1, 0.1],
         "start": pose,
@@ -30,6 +31,14 @@ def test_execution_requires_monitor_and_retains_explicit_splits():
     assert prepare_plan(candidate, execute=True)["waypoints"][0]["split"] == "fit"
     candidate.pop("motor_velocity_limit_rad_s")
     with pytest.raises(ValueError, match="monitoring"):
+        prepare_plan(candidate, execute=True)
+
+
+def test_capture_requires_ros_namespace_and_never_requires_http_url():
+    candidate = plan()
+    assert "robot_url" not in prepare_plan(candidate)
+    candidate.pop("robot_namespace")
+    with pytest.raises(ValueError, match="robot_namespace"):
         prepare_plan(candidate, execute=True)
 
 

@@ -5,6 +5,7 @@ import json
 import time
 
 from .deployment import health_topic, load_deployment
+from .node_parameters import ParameterSpec, station_parameters
 from .readiness import Readiness
 
 
@@ -20,7 +21,7 @@ def subscribe(node, config, tracker):
             value = None
         tracker.receive(component, value, robot=robot)
 
-    for component in ["dashboard", *(s["id"] for s in config["sensors"])]:
+    for component in ["status_store", "dashboard", *(s["id"] for s in config["sensors"])]:
         subscriptions.append(
             node.create_subscription(
                 String,
@@ -50,11 +51,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
     parser.add_argument("--mode", choices=["sim", "hardware"], required=True)
-    parser.add_argument("--stage", choices=["dashboard", "sensors", "robots"], required=True)
+    parser.add_argument(
+        "--stage", choices=["infrastructure", "dashboard", "sensors", "robots"], required=True
+    )
     args = parser.parse_args(remove_ros_args()[1:])
     config = load_deployment(args.config)
     rclpy.init()
     node = Node("wait_for_" + args.stage, namespace="/" + config["station_id"])
+    parameters = station_parameters(
+        node,
+        config,
+        args.mode,
+        config_file=args.config,
+        specs={
+            "stage": ParameterSpec(args.stage, choices=(args.stage,)),
+            "startup_timeout_s": ParameterSpec(float(config["startup_timeout_s"]), minimum=0.1),
+            "freshness_s": ParameterSpec(float(config["freshness_s"]), minimum=0.01),
+        },
+    )
+    config["startup_timeout_s"], config["freshness_s"] = (
+        parameters["startup_timeout_s"],
+        parameters["freshness_s"],
+    )
     tracker = Readiness(config, args.mode)
     subscriptions = subscribe(node, config, tracker)
     publisher = node.create_publisher(String, "bringup/status", 1)
@@ -82,6 +100,7 @@ def main():
         code = 130
     finally:
         del subscriptions
+        parameters.close()
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

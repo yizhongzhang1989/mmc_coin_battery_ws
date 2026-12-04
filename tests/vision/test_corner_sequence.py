@@ -84,6 +84,7 @@ def test_complete_schedule_follows_native_order_for_each_board(tmp_path, pattern
     plan = {
         "schema_version": 1,
         "purpose": "camera_calibration",
+        "robot_namespace": "/test_robot",
         "sampling_mode": "corner_contact",
         "workspace_min": [0.2, -0.1, 0.02],
         "workspace_max": [0.4, 0.1, 0.1],

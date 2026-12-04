@@ -72,18 +72,31 @@ def require_unused_namespace(namespace):
     import time
 
     import rclpy
+    from robot_runtime_common.parameters import ParameterSpec
+    from robot_status_redis.parameters import configure
 
     rclpy.init()
     node = rclpy.create_node("controller_startup_preflight")
+    parameters = configure(
+        node,
+        {
+            "robot_namespace": ParameterSpec(namespace, choices=(namespace,)),
+            "discovery_wait_s": ParameterSpec(1.5, minimum=0.5, maximum=30.0),
+        },
+    )
     try:
-        deadline = time.monotonic() + 1.5
+        deadline = time.monotonic() + parameters["discovery_wait_s"]
         while time.monotonic() < deadline:
             rclpy.spin_once(node, timeout_sec=0.1)
             if node.count_publishers(namespace + "/state"):
                 raise RuntimeError("ROS controller already publishes in the configured namespace")
+    except KeyboardInterrupt:
+        raise SystemExit(130)
     finally:
+        parameters.close()
         node.destroy_node()
-        rclpy.shutdown()
+        if rclpy.ok():
+            rclpy.shutdown()
 
 
 if __name__ == "__main__":

@@ -224,7 +224,7 @@ class CornerAlignmentSampler(ContactSampler):
         self.save()
 
     def await_alignment_hold(self, movement):
-        # HTTP stop acknowledgement can precede its ROS publication. Wait only
+        # ROS stop acknowledgement can precede its ROS publication. Wait only
         # for this motion, retaining fresh-state/lease checks on every iteration.
         deadline = time.monotonic() + 1
         while True:

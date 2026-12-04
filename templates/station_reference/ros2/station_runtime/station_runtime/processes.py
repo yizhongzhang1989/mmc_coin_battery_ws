@@ -31,6 +31,9 @@ class ComponentLock:
 
 def require_available_port(host, port):
     with socket.socket() as probe:
+        # Match the servers' restart semantics: TIME_WAIT is not a live listener.
+        # SO_REUSEADDR still rejects an address held by a listening TCP socket.
+        probe.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
         try:
             probe.bind((host, port))
         except OSError:

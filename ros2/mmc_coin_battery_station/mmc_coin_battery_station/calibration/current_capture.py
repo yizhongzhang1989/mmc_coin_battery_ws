@@ -26,6 +26,10 @@ class BoardObserver:
 
 def prepare_plan(plan, *, execute=False):
     plan = copy.deepcopy(plan)
+    if not isinstance(plan.get("robot_namespace"), str) or not re.fullmatch(
+        r"(/[A-Za-z_][A-Za-z0-9_]*)+", plan["robot_namespace"]
+    ):
+        raise ValueError("robot_namespace must name the ROS controller")
     if plan.get("sampling_mode", "record_only") not in {
         "record_only",
         "visual_refinement",
@@ -122,7 +126,7 @@ def main():
 
     sampler = None
     with ExitStack() as stack:
-        robot = stack.enter_context(RosRobotClient(plan["robot_url"], plan["robot_namespace"]))
+        robot = stack.enter_context(RosRobotClient(namespace=plan["robot_namespace"]))
         sources = {
             role: stack.enter_context(
                 RosImageSource(

@@ -14,18 +14,22 @@ for name in ['robot_application_toolkit', 'nero_control', 'piper_control']:
 PY
 )
 robot_toolkit="${controller_projects[0]}"
+runtime_projects=()
+while IFS= read -r project; do runtime_projects+=(-e "$project"); done < <(python3 scripts/runtime_projects.py)
 for controller_project in "${controller_projects[@]:1}"; do
   if command -v uv >/dev/null 2>&1; then
     if [[ ! -x "$controller_project/.venv/bin/python" ]]; then
       uv venv --python /usr/bin/python3 "$controller_project/.venv"
     fi
     uv pip install --python "$controller_project/.venv/bin/python" \
+      "${runtime_projects[@]}" \
       -e "${robot_toolkit}[calibration]" -e "${controller_project}[dev]"
   else
     if [[ ! -x "$controller_project/.venv/bin/python" ]]; then
       python3 -m venv "$controller_project/.venv"
     fi
     "$controller_project/.venv/bin/python" -m pip install \
+      "${runtime_projects[@]}" \
       -e "${robot_toolkit}[calibration]" -e "${controller_project}[dev]"
   fi
 done

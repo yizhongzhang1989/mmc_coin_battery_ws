@@ -378,7 +378,8 @@ def make_sampler(tmp_path, monkeypatch, robot, acquisition, limit=0.15):
         "motor_velocity_limit_rad_s": limit,
     }
     sampler = acquisition.Sampler(robot, {}, None, plan, tmp_path / "run")
-    monkeypatch.setattr(acquisition, "RobotClient", lambda *_a, **_kw: robot)
+    monkeypatch.setattr(robot, "fork", lambda **_kw: robot, raising=False)
+    monkeypatch.setattr(robot, "query_state", robot.state, raising=False)
     sampler.move = lambda *_a: robot.actions.append(("move",))
     sampler.capture = lambda *_a: robot.actions.append(("capture",))
     return sampler
@@ -474,6 +475,23 @@ def test_successful_capture_cannot_hide_failed_cleanup(tmp_path, monkeypatch, cl
     assert sampler.report["status"] == "cleanup_failed"
     stored = json.loads((tmp_path / "run" / "report.json").read_text())
     assert stored["motor_velocity_guard"]["restore_required"]
+
+
+def test_ros_cleanup_unavailable_preserves_recovery_requirement(
+    tmp_path, monkeypatch, clock, acquisition
+):
+    robot = Robot()
+    sampler = make_sampler(tmp_path, monkeypatch, robot, acquisition)
+
+    def unavailable(**_kwargs):
+        raise RuntimeError("ROS control unavailable")
+
+    monkeypatch.setattr(robot, "fork", unavailable)
+    with pytest.raises(acquisition.AcquisitionFault, match="ROS control unavailable"):
+        sampler.run()
+    assert sampler.report["status"] == "cleanup_failed"
+    assert sampler.report["motor_velocity_guard"]["restore_required"]
+    assert "release" not in [action[0] for action in robot.actions]
 
 
 def test_legacy_plan_and_passive_observation_do_not_configure_monitor(

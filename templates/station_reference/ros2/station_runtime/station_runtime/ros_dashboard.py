@@ -1,7 +1,9 @@
 """Station dashboard backed only by ROS state, image topics and stop services."""
 
 import argparse
+import importlib
 import json
+import os
 import threading
 import time
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -9,7 +11,9 @@ from importlib.resources import files
 from urllib.parse import urlsplit
 
 from .deployment import camera_topic, health_topic, load_deployment
+from .node_parameters import ParameterSpec, station_parameters
 from .readiness import Readiness
+from .ros_devices import DeviceSubscriber
 from .ros_readiness import subscribe
 
 
@@ -25,10 +29,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--config", required=True)
     parser.add_argument("--mode", choices=["sim", "hardware"], required=True)
+    parser.add_argument("--workspace", default=os.getenv("MMC_STATION_ROOT", ""))
+    parser.add_argument("--dependencies", default=os.getenv("MMC_DEPENDENCIES_FILE", ""))
     args = parser.parse_args(remove_ros_args()[1:])
     config = load_deployment(args.config)
     rclpy.init()
     node = Node("dashboard", namespace="/" + config["station_id"])
+    parameters = station_parameters(
+        node,
+        config,
+        args.mode,
+        config_file=args.config,
+        specs={
+            "server_host": ParameterSpec(config["dashboard"]["host"], choices=("127.0.0.1",)),
+            "server_port": ParameterSpec(config["dashboard"]["port"], minimum=1, maximum=65535),
+            "freshness_s": ParameterSpec(float(config["freshness_s"]), minimum=0.01),
+            "workspace": ParameterSpec(args.workspace),
+            "dependencies": ParameterSpec(args.dependencies),
+        },
+    )
+    config["dashboard"].update(host=parameters["server_host"], port=parameters["server_port"])
+    config["freshness_s"] = parameters["freshness_s"]
+    args.workspace, args.dependencies = parameters["workspace"], parameters["dependencies"]
     tracker = Readiness(config, args.mode)
     subscriptions = subscribe(node, config, tracker)
     images, phase = {}, {}
@@ -52,6 +74,33 @@ def main():
                     phase.update(value)
         except ValueError:
             pass
+
+    def receive_device(descriptor, role, message):
+        if descriptor["kind"] == "camera" and role == "preview":
+            receive_image(descriptor["id"], message)
+
+    devices = DeviceSubscriber(node, config["station_id"], args.mode, on_message=receive_device)
+    discovered_stops = {}
+
+    def update_stops():
+        report = devices.report()
+        desired = {
+            key: value["descriptor"]["services"]["stop"]["name"]
+            for key, value in report.items()
+            if value["status"] == "online"
+            and key not in stops
+            and "stop" in value["descriptor"].get("services", {})
+        }
+        with lock:
+            for key, (name, client) in list(discovered_stops.items()):
+                if desired.get(key) != name:
+                    node.destroy_client(client)
+                    del discovered_stops[key]
+            for key, name in desired.items():
+                if key not in discovered_stops:
+                    discovered_stops[key] = (name, node.create_client(Trigger, name))
+
+    discovery_timer = node.create_timer(0.3, update_stops)
 
     for sensor in config["sensors"]:
         subscriptions.append(
@@ -80,6 +129,16 @@ def main():
         ),
     )
     html = files("station_runtime").joinpath("web/index.html").read_bytes()
+    extension = None
+    if config.get("dashboard_extension"):
+        module, factory = config["dashboard_extension"].split(":")
+        extension = getattr(importlib.import_module(module), factory)(
+            node=node,
+            config=config,
+            mode=args.mode,
+            workspace=args.workspace,
+            dependencies=args.dependencies,
+        )
 
     class Handler(BaseHTTPRequestHandler):
         def log_message(self, *_):
@@ -99,9 +158,21 @@ def main():
 
         def do_GET(self):
             path = urlsplit(self.path).path
-            if path == "/":
+            if extension:
+                try:
+                    result = extension.get(
+                        "/calibration"
+                        if path == "/" and config["dashboard"].get("landing_page") == "calibration"
+                        else path
+                    )
+                    if result is not None:
+                        return self.send(*result)
+                except (ValueError, KeyError, OSError, RuntimeError) as exc:
+                    return self.send(409, json.dumps({"error": str(exc)}).encode())
+            if path in {"/", "/devices"}:
                 return self.send(200, html, "text/html; charset=utf-8")
             if path == "/api/state":
+                device_report = devices.report()
                 with lock:
                     state = {
                         "station_id": config["station_id"],
@@ -113,7 +184,40 @@ def main():
                             {"id": r["id"], "namespace": r["namespace"]} for r in config["robots"]
                         ],
                         "motion_started_by_bringup": False,
+                        "devices": device_report,
+                        "other_sensors": [],
                     }
+                    known = set(state["components"])
+                    for key, item in device_report.items():
+                        descriptor = item["descriptor"]
+                        if key in known or descriptor is None:
+                            continue
+                        kind = descriptor["kind"]
+                        role = "image" if kind == "camera" else "state" if kind == "robot" else None
+                        topics = item["topics"]
+                        fresh = (
+                            topics.get(role, {}).get("fresh", False)
+                            if role
+                            else bool(topics) and all(t["fresh"] for t in topics.values())
+                        )
+                        state["components"][key] = {
+                            "ready": fresh,
+                            "reason": "fresh_data"
+                            if fresh
+                            else topics.get(role, {}).get("reason", "waiting_for_data"),
+                        }
+                        if kind == "camera":
+                            state["sensors"].append(key)
+                        elif kind == "robot":
+                            state["robots"].append(
+                                {
+                                    "id": key,
+                                    "namespace": descriptor["topics"]["state"]["name"],
+                                    "can_stop": "stop" in descriptor.get("services", {}),
+                                }
+                            )
+                        else:
+                            state["other_sensors"].append(key)
                 return self.send(200, json.dumps(state, allow_nan=False).encode())
             if path.startswith("/camera/") and path.endswith(".jpg"):
                 key = path[len("/camera/") : -4]
@@ -131,17 +235,40 @@ def main():
             if origin != expected or self.headers.get("Content-Type") != "application/json":
                 return self.send(403, b'{"error":"same-origin JSON required"}')
             path = urlsplit(self.path).path
+            if extension and path.startswith("/api/calibration/"):
+                try:
+                    length = int(self.headers.get("Content-Length", "0"))
+                    if not 0 < length <= 65536:
+                        raise ValueError("JSON body must be within 64 KiB")
+                    payload = json.loads(self.rfile.read(length))
+                    if not isinstance(payload, dict):
+                        raise ValueError("JSON object required")
+                    return self.send(
+                        200, json.dumps(extension.post(path, payload), allow_nan=False).encode()
+                    )
+                except Exception as exc:
+                    return self.send(409, json.dumps({"error": str(exc)}).encode())
             key = path.removeprefix("/api/stop/")
             if path == "/api/self_check":
                 client = check_client
             elif path.startswith("/api/stop/") and key in stops:
                 client = stops[key]
+            elif path.startswith("/api/stop/") and key in discovered_stops:
+                with lock:
+                    entry = discovered_stops.get(key)
+                if entry is None:
+                    return self.send(503, b'{"error":"device offline"}')
+                client = entry[1]
             else:
                 return self.send(404, b"{}")
-            if not client.service_is_ready():
-                return self.send(503, b'{"error":"ROS service unavailable"}')
             done = threading.Event()
-            future = client.call_async(Trigger.Request())
+            try:
+                with lock:
+                    if not client.service_is_ready():
+                        return self.send(503, b'{"error":"ROS service unavailable"}')
+                    future = client.call_async(Trigger.Request())
+            except Exception:
+                return self.send(503, b'{"error":"ROS request unavailable; not retried"}')
             future.add_done_callback(lambda _: done.set())
             if not done.wait(3):
                 return self.send(504, b'{"error":"response unknown; request not retried"}')
@@ -179,7 +306,11 @@ def main():
             server.server_close()
         if thread is not None:
             thread.join(timeout=2)
-        del subscriptions, timer
+        if extension is not None:
+            extension.close()
+        devices.close()
+        parameters.close()
+        del subscriptions, timer, discovery_timer
         node.destroy_node()
         if rclpy.ok():
             rclpy.shutdown()

@@ -30,7 +30,9 @@ def main():
         }
     )
     rclpy.init()
-    node = StationObservationNode(create_runtime(config))
+    node = StationObservationNode(
+        create_runtime(config), discovery_mode=args.mode, config_file=args.config
+    )
     try:
         rclpy.spin(node)
     except KeyboardInterrupt:

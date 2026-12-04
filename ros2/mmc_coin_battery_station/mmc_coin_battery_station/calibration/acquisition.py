@@ -12,7 +12,6 @@ from pathlib import Path
 
 import cv2
 import numpy as np
-from robot_application_toolkit import RobotClient
 from robot_application_toolkit.tool_geometry import pose_matrix
 
 from .motion_guard import GuardFault, MotorVelocityGuard
@@ -189,7 +188,7 @@ class Sampler:
         tmp.replace(path)
 
     def await_ownership(self):
-        # HTTP acceptance can precede the matching ROS state publication.
+        # ROS service acceptance can precede the matching ROS state publication.
         deadline = time.monotonic() + 1
         while time.monotonic() < deadline:
             state = self.robot.state()
@@ -524,13 +523,13 @@ class Sampler:
             self.report.update(status="stopped", error=str(exc))
             raise
         finally:
-            # Cleanup uses the common independent HTTP path if ROS disappeared.
+            # Cleanup uses an independent ROS executor with the same server and lease.
+            # If ROS is unavailable, preserve cleanup_failed; the controller lease expiry
+            # remains responsible for holding. Never fall back to another transport.
             # Only the original lease owner may stop or release; never recover by moving.
             try:
-                with RobotClient(
-                    self.robot.url, timeout=1, control_token=self.robot.control_token
-                ) as c:
-                    state = c.state()
+                with self.robot.fork(timeout=1) as c:
+                    state = c.query_state()
                     if (
                         self.owned
                         and state["control_lease"]["active"]
