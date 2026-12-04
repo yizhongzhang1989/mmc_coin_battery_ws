@@ -119,6 +119,19 @@ def validate_plan(plan):
             r"[A-Za-z0-9_-]{1,80}", entry["id"]
         ):
             raise ValueError("waypoint identity must be a safe filename component")
+        prediction = entry.get("predicted_observation_pose")
+        if prediction is not None:
+            if envelope is None:
+                raise ValueError("predicted observation requires explicit measured-only sampling")
+            pose_matrix(prediction)
+            position = np.asarray(prediction["position"])
+            if np.any(position < bounds[0]) or np.any(position > bounds[1]):
+                raise ValueError("predicted observation outside acquisition workspace")
+            if any(
+                value > bound
+                for value, bound in zip(pose_distance(entry["pose"], prediction), (0.05, 0.15))
+            ):
+                raise ValueError("predicted observation exceeds bounded command separation")
     for entry in [*plan["waypoints"], {"pose": plan["start"]}]:
         pose_matrix(entry["pose"])
         position = np.asarray(entry["pose"]["position"])
@@ -292,8 +305,18 @@ class Sampler:
         return state
 
     def move(self, pose, label):
+        observation_pose = next(
+            (
+                entry.get("predicted_observation_pose", pose)
+                for entry in self.plan["waypoints"]
+                if entry["id"] == label and entry["pose"] == pose
+            ),
+            pose,
+        )
         previous = (self.state().get("motion") or {}).get("id")
         movement = {"id": label, "target": pose, "request_status": "submitting"}
+        if observation_pose != pose:
+            movement["predicted_observation_pose"] = copy.deepcopy(observation_pose)
         self.report["moves"].append(movement)
         self.save()
         submitted_at = time.monotonic()
@@ -361,11 +384,14 @@ class Sampler:
             envelope = self.plan.get(
                 "stable_observation_envelope", {"position_m": 0.0025, "angle_rad": 0.02}
             )
+            observation_delta, observation_angle = pose_distance(
+                observation_pose, state["tcp_pose"]
+            )
             eligible = (
                 not self.plan.get("require_goal_success", False)
                 and result.get("progress", 0) >= 1
-                and delta < envelope["position_m"]
-                and angle < envelope["angle_rad"]
+                and observation_delta < envelope["position_m"]
+                and observation_angle < envelope["angle_rad"]
                 and np.linalg.norm(state["velocities"]) < 0.005
             )
             if eligible:
@@ -380,6 +406,8 @@ class Sampler:
                         result_scope="intentional stable observation stop; not target accuracy success",
                         target_distance_m=delta,
                         target_angle_rad=angle,
+                        observation_distance_m=observation_delta,
+                        observation_angle_rad=observation_angle,
                         observation_envelope=copy.deepcopy(envelope),
                         measured_pose=state["tcp_pose"],
                     )

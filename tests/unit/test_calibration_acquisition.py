@@ -1576,3 +1576,84 @@ def test_observation_envelope_never_allows_measured_workspace_escape(tmp_path, p
     sampler = Sampler(robot, {}, None, p, tmp_path / "workspace")
     with pytest.raises(AcquisitionFault, match="workspace"):
         sampler.state()
+
+
+@pytest.mark.parametrize("change", ["implicit", "precision", "contact", "outside", "far", "angle"])
+def test_predicted_observation_pose_remains_a_bounded_camera_only_plan(change):
+    p = plan()
+    p["stable_observation_envelope"] = {"position_m": 0.006, "angle_rad": 0.03}
+    predicted = copy.deepcopy(p["start"])
+    predicted["position"][0] += 0.03
+    p["waypoints"][0]["predicted_observation_pose"] = predicted
+    validate_plan(p)
+    if change == "implicit":
+        p.pop("stable_observation_envelope")
+    elif change == "precision":
+        p["require_goal_success"] = True
+    elif change == "contact":
+        p["sampling_mode"] = "marker_contact"
+    elif change == "outside":
+        predicted["position"][0] = 0.401
+    elif change == "far":
+        predicted["position"][0] = 0.351
+    else:
+        predicted["orientation"] = [0, 0, 0.1, 0.9949874371]
+    with pytest.raises(ValueError):
+        validate_plan(p)
+
+
+@pytest.mark.parametrize("measurement_offset,expected_stop", [(0.004, True), (0.008, False)])
+def test_prediction_selects_observation_region_without_changing_command_or_accuracy_result(
+    tmp_path, monkeypatch, measurement_offset, expected_stop
+):
+    from itertools import count
+
+    from mmc_coin_battery_station.calibration import acquisition
+
+    p = plan()
+    p["stable_observation_envelope"] = {"position_m": 0.006, "angle_rad": 0.03}
+    predicted = copy.deepcopy(p["start"])
+    predicted["position"][0] += 0.03
+    p["waypoints"][0]["predicted_observation_pose"] = predicted
+    measured = copy.deepcopy(predicted)
+    measured["position"][0] += measurement_offset
+    clock = count(0, 0.3)
+    monkeypatch.setattr(acquisition.time, "monotonic", lambda: next(clock))
+    monkeypatch.setattr(acquisition.time, "sleep", lambda _: None)
+
+    class Robot:
+        submitted = None
+        polls = 0
+        stops = 0
+
+        def movel(self, pose, **_kw):
+            self.submitted = copy.deepcopy(pose)
+            return {"id": "ours", "duration": 0.1}
+
+        def motion(self, _):
+            self.polls += 1
+            return {"status": "running" if self.polls < 8 else "aborted", "progress": 1}
+
+        def stop(self):
+            self.stops += 1
+
+    robot = Robot()
+    sampler = Sampler(robot, {}, None, p, tmp_path / "prediction")
+    sampler.state = lambda: {
+        "motion": {"id": "ours" if robot.submitted else "previous"},
+        "tcp_pose": measured,
+        "velocities": [0.0] * 6,
+    }
+    if expected_stop:
+        result = sampler.move(p["start"], "p1")
+        assert robot.stops == 1 and result["target"] == p["start"]
+        assert result["predicted_observation_pose"] == predicted
+        assert result["target_distance_m"] == pytest.approx(0.03 + measurement_offset)
+        assert result["observation_distance_m"] == pytest.approx(measurement_offset)
+        assert "not target accuracy success" in result["result_scope"]
+        assert not sampler.report["calibrated"]
+    else:
+        with pytest.raises(AcquisitionFault, match="movement ended"):
+            sampler.move(p["start"], "p1")
+        assert robot.stops == 0
+    assert robot.submitted == p["start"]
