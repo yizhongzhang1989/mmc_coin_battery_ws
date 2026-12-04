@@ -401,7 +401,7 @@ def test_current_or_superseding_monitor_failure_is_not_treated_as_ros_delay(
     assert not guard.active and len(robot.actions) == 1
 
 
-def make_sampler(tmp_path, monkeypatch, robot, acquisition, limit=0.15):
+def make_sampler(tmp_path, monkeypatch, robot, acquisition, limit=0.15, post_stop_s=None):
     robot.state_value["control_lease"]["active"] = False
     plan = {
         "schema_version": 1,
@@ -415,6 +415,8 @@ def make_sampler(tmp_path, monkeypatch, robot, acquisition, limit=0.15):
         "frames": {},
         "motor_velocity_limit_rad_s": limit,
     }
+    if post_stop_s is not None:
+        plan["post_stop_observation_s"] = post_stop_s
     sampler = acquisition.Sampler(robot, {}, None, plan, tmp_path / "run")
     monkeypatch.setattr(robot, "fork", lambda **_kw: robot, raising=False)
     monkeypatch.setattr(robot, "query_state", robot.state, raising=False)
@@ -501,6 +503,45 @@ def test_sampler_preserves_motion_failure_after_latched_fault_cleanup(
     assert "capture" not in [a[0] for a in robot.actions]
     assert robot.actions[-1] == ("release",)
     assert robot.state_value["motion"]["status"] == "aborted"
+
+
+@pytest.mark.parametrize("duration,event_at", [(5, 2), (20, 10)])
+def test_event_after_last_capture_fails_run_even_when_cleanup_succeeds(
+    tmp_path, monkeypatch, clock, acquisition, duration, event_at
+):
+    robot = Robot()
+    sampler = make_sampler(tmp_path, monkeypatch, robot, acquisition, post_stop_s=duration)
+    event = {"reason": "motor velocity exceeds configured limit", "generation": 8}
+
+    def delayed_event():
+        if clock[0] >= event_at and robot.values[motion_guard.SETTING] is not None:
+            robot.state_value["motor_velocity_guard"]["event"] = event
+            robot.state_value.update(
+                mode="fault", errors=["Motor velocity guard: " + event["reason"]]
+            )
+        return robot.state()
+
+    monkeypatch.setattr(robot, "query_state", delayed_event)
+    with pytest.raises(acquisition.AcquisitionFault, match="after sampling"):
+        sampler.run()
+    assert ("capture",) in robot.actions
+    assert robot.actions[-1] == ("release",)
+    stored = json.loads((tmp_path / "run" / "report.json").read_text())
+    assert stored["status"] == "stopped" and stored["post_stop_failure"] == event
+    assert "cleanup_error" not in stored
+    record = stored["motor_velocity_guard"]
+    assert record["status"] == "restored" and not record["restore_required"]
+    assert record["post_stop_observed_s"] >= duration
+    assert record["before_restore"]["motor_velocity_guard"]["event"] == event
+    assert robot.values == {motion_guard.SETTING: None, "unrelated": 42}
+
+
+@pytest.mark.parametrize("duration", [True, 4.99, 30.01, float("nan"), float("inf"), "20"])
+def test_invalid_post_stop_window_is_rejected_before_hardware(duration):
+    with pytest.raises(ValueError, match="post-stop observation"):
+        motion_guard.MotorVelocityGuard(
+            0.15, "test", {}, lambda: None, post_stop_observation_s=duration
+        )
 
 
 def test_successful_capture_cannot_hide_failed_cleanup(tmp_path, monkeypatch, clock, acquisition):

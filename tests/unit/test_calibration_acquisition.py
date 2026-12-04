@@ -66,6 +66,15 @@ def test_free_space_observation_monitor_is_explicit_and_preserves_other_limits()
         validate_plan(p)
 
 
+def test_extended_post_stop_window_cannot_silently_run_without_monitoring():
+    p = plan()
+    p["post_stop_observation_s"] = 20
+    with pytest.raises(ValueError, match="requires a motor monitor"):
+        validate_plan(p)
+    p["motor_velocity_limit_rad_s"] = 0.15
+    assert validate_plan(p)["post_stop_observation_s"] == 20
+
+
 @pytest.mark.parametrize(
     "mode", ["contact_probe", "corner_contact", "marker_contact", "visual_refinement"]
 )

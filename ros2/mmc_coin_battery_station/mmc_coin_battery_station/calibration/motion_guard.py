@@ -18,8 +18,15 @@ class MotorVelocityGuard:
     construction and passive observation never configure or enable a robot.
     """
 
-    def __init__(self, limit, owner, report, save):
+    def __init__(self, limit, owner, report, save, *, post_stop_observation_s=5.0):
+        if (
+            type(post_stop_observation_s) not in (int, float)
+            or not math.isfinite(post_stop_observation_s)
+            or not 5 <= post_stop_observation_s <= 30
+        ):
+            raise ValueError("post-stop observation must be within 5..30 seconds")
         self.limit, self.owner, self.report, self.save = limit, owner, report, save
+        self.post_stop_observation_s = float(post_stop_observation_s)
         self.attempted = False
         self.active = False
         self.before = None
@@ -240,15 +247,22 @@ class MotorVelocityGuard:
             if time.monotonic() >= acknowledgement_deadline:
                 raise GuardFault("native held target acknowledgement timed out; retain monitor")
             time.sleep(0.01)
-        deadline = time.monotonic() + 5
+        started = time.monotonic()
+        deadline = started + self.post_stop_observation_s
+        # The controller checks every motor frame and latches an event. Keep
+        # roughly the same number of full state snapshots for longer windows.
+        interval = self.post_stop_observation_s / 100
+        record["post_stop_observation_s"] = self.post_stop_observation_s
+        record["post_stop_poll_interval_s"] = interval
         while True:
             state = read_state()
             record["post_stop"].append({"received_unix": time.time(), "state": state})
             self.save()
             self._stopped(state)
+            record["post_stop_observed_s"] = time.monotonic() - started
             if time.monotonic() >= deadline:
                 break
-            time.sleep(0.05)
+            time.sleep(interval)
         settings = robot.settings()
         state = read_state()
         self._stopped(state)

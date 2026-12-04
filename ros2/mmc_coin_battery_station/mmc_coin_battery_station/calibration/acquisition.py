@@ -65,6 +65,14 @@ def validate_plan(plan):
             ):
                 raise ValueError("invalid stable observation envelope")
     limit = plan.get("motor_velocity_limit_rad_s")
+    post_stop = plan.get("post_stop_observation_s", 5.0)
+    if (
+        type(post_stop) not in (int, float)
+        or not math.isfinite(post_stop)
+        or not 5 <= post_stop <= 30
+        or ("post_stop_observation_s" in plan and limit is None)
+    ):
+        raise ValueError("post-stop observation requires a motor monitor and 5..30 seconds")
     # An explicitly bounded, measured-only observation can use the separate
     # free-space commissioning envelope. Contact/precision plans retain 0.15.
     velocity_ceiling = 0.25 if envelope is not None else 0.15
@@ -213,7 +221,13 @@ class Sampler:
         ).hexdigest()
         limit = self.plan.get("motor_velocity_limit_rad_s")
         self.motor_guard = (
-            MotorVelocityGuard(limit, self.owner, self.report, self.save)
+            MotorVelocityGuard(
+                limit,
+                self.owner,
+                self.report,
+                self.save,
+                post_stop_observation_s=self.plan.get("post_stop_observation_s", 5.0),
+            )
             if limit is not None
             else None
         )
@@ -606,6 +620,14 @@ class Sampler:
                         c.stop()
                         if self.motor_guard is not None:
                             self.motor_guard.finish(c)
+                            if self.motor_guard.stopped_event is not None and not self.report.get(
+                                "error"
+                            ):
+                                self.report.update(
+                                    status="stopped",
+                                    error="Motor velocity event observed after sampling",
+                                    post_stop_failure=copy.deepcopy(self.motor_guard.stopped_event),
+                                )
                         self.report["final"] = c.state()
                         done.set()
                         if worker:
@@ -627,6 +649,8 @@ class Sampler:
             self.save()
             if self.report.get("cleanup_error") and not self.report.get("error"):
                 raise AcquisitionFault(self.report["cleanup_error"])
+            if self.report.get("post_stop_failure"):
+                raise AcquisitionFault(self.report["error"])
 
 
 def main():
