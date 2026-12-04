@@ -36,7 +36,7 @@
       "name": "industry_cv",
       "submodule_path": "third_party/industry_cv",
       "url": "https://github.com/yizhongzhang1989/industry_cv.git",
-      "observed_commit": "7b26c58760d3df2ea7bd1292ea209bdc3e814863",
+      "observed_commit": "dbdc7c4bb4414936a29dd48b8c0411494426d336",
       "env": "MMC_INDUSTRY_CV_PATH",
       "python_project": ".",
       "required_submodule": true,
