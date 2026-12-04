@@ -32,6 +32,8 @@ def deployment(tmp_path, *, failure=False):
     config.update(station_id="test_" + token, startup_timeout_s=8)
     config["dashboard"]["port"] = unused_port()
     config["sensors"] = [dict(config["sensors"][0], env_prefix="UNSET_" + token, env_files=[])]
+    # HTTP ports are shared across DDS domains; isolate the camera's dashboard too.
+    config["sensors"][0].setdefault("parameters", {})["server_port"] = unused_port()
     records = []
     for index, robot in enumerate(config["robots"]):
         record = tmp_path / f"robot-{index}.json"

@@ -19,7 +19,11 @@
       "path": "/stream0",
       "env_files": [
         "config/local/wrist_camera.env"
-      ]
+      ],
+      "parameters": {
+        "server_host": "127.0.0.1",
+        "server_port": 8010
+      }
     },
     {
       "id": "fixed",
@@ -29,7 +33,11 @@
       "env_prefix": "INDUSTRY_CV_CAMERA",
       "env_files": [
         "config/local/camera.env"
-      ]
+      ],
+      "parameters": {
+        "server_host": "127.0.0.1",
+        "server_port": 8011
+      }
     },
     {
       "id": "overview",
@@ -44,7 +52,11 @@
       },
       "env_files": [
         "config/local/bringup.env"
-      ]
+      ],
+      "parameters": {
+        "server_host": "127.0.0.1",
+        "server_port": 8012
+      }
     }
   ],
   "robots": [
