@@ -1666,3 +1666,39 @@ def test_prediction_selects_observation_region_without_changing_command_or_accur
             sampler.move(p["start"], "p1")
         assert robot.stops == 0
     assert robot.submitted == p["start"]
+
+
+@pytest.mark.parametrize("value", [True, -1, 1.5, "1", None])
+def test_hold_reference_revision_is_explicit_integer(value):
+    p = plan()
+    p["hold_reference_revision"] = value
+    with pytest.raises(ValueError, match="hold_reference_revision"):
+        validate_plan(p)
+
+
+def test_execution_rejects_stale_reference_before_acquiring_control(tmp_path):
+    p = plan()
+    state = {
+        "connected": True,
+        "enabled": True,
+        "command_ready": True,
+        "errors": [],
+        "feedback_age": 0.001,
+        "mode": "idle",
+        "frames": {},
+        "tcp_pose": p["start"],
+        "control_lease": {"active": False},
+        "gripper": {"connected": True, "width": 0},
+        "extra": {"hold_reference": {"revision": 2, "active": False}},
+    }
+    robot = SimpleNamespace(state=lambda: copy.deepcopy(state))
+    sampler = Sampler(robot, {}, None, p, tmp_path / "reference")
+    # Read-only observation can inspect a changed reference without acquiring it.
+    assert sampler.state()["extra"]["hold_reference"]["revision"] == 2
+    with pytest.raises(AcquisitionFault, match="hold reference"):
+        sampler.run()
+    sampler.plan["hold_reference_revision"] = 2
+    assert sampler.state()["mode"] == "idle"
+    state["extra"]["hold_reference"]["revision"] = 3
+    with pytest.raises(AcquisitionFault, match="hold reference"):
+        sampler.state()

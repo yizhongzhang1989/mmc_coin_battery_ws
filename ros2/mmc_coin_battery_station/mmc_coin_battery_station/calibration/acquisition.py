@@ -64,6 +64,10 @@ def validate_plan(plan):
                 or not 0 < value <= upper
             ):
                 raise ValueError("invalid stable observation envelope")
+    if "hold_reference_revision" in plan and (
+        type(plan["hold_reference_revision"]) is not int or plan["hold_reference_revision"] < 0
+    ):
+        raise ValueError("hold_reference_revision must be a nonnegative integer")
     limit = plan.get("motor_velocity_limit_rad_s")
     post_stop = plan.get("post_stop_observation_s", 5.0)
     if (
@@ -202,6 +206,7 @@ class Sampler:
         self._telemetry_timestamp = None
         self.overview = overview
         self._overview_recorded_at = -math.inf
+        self._enforce_hold_reference = False
         self.report = {"status": "created", "samples": [], "calibrated": False, "plan": plan}
         self.report["moves"] = []
         if overview is not None:
@@ -256,6 +261,18 @@ class Sampler:
         if self.cancel.is_set() or self.failures:
             raise AcquisitionFault("acquisition interrupted: " + "; ".join(self.failures))
         state = self.robot.state()
+        if self._enforce_hold_reference:
+            reference = state.get("extra", {}).get("hold_reference", {})
+            revision = reference.get("revision", 0)
+            if (
+                type(revision) is not int
+                or revision < 0
+                or self.plan.get("hold_reference_revision", 0) != revision
+                or (reference.get("active") and revision == 0)
+            ):
+                raise AcquisitionFault(
+                    "hold reference changed or is absent from the execution plan"
+                )
         if self.motor_guard is not None and self.motor_guard.active:
             try:
                 self.motor_guard.check(state)
@@ -548,6 +565,7 @@ class Sampler:
             self.save()
 
     def run(self):
+        self._enforce_hold_reference = True
         state = self.state()
         if state["mode"] != "idle" or state["control_lease"]["active"]:
             raise AcquisitionFault("robot must initially be idle and unleased")
