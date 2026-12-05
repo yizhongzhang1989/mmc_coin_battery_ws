@@ -115,8 +115,14 @@ def test_existing_consumer_discovers_new_sensor_robot_late_join_and_expiry():
         for announce in announces:
             announce.timer.cancel()
             announce.publish()
-        late_subscriber = DeviceSubscriber(late, station, "sim")
+        late_subscriber = DeviceSubscriber(late, station, "sim", subscribe_data=False)
         spin_until(lambda: len(late_subscriber.report()) == 2, timeout=1.2)
+        assert late_subscriber.bindings == {}
+        assert {s.topic_name for s in late.subscriptions} == {"/" + station + "/devices"}
+        assert (
+            late_subscriber.report()["ambient"]["topics"]["temperature"]["reason"]
+            == "not_subscribed"
+        )
         for announce in announces:
             announce.timer.reset()
 
@@ -127,6 +133,7 @@ def test_existing_consumer_discovers_new_sensor_robot_late_join_and_expiry():
         duplicate = DeviceAnnouncer(producer, declaration, ttl_s=1.5)
         announces.append(duplicate)
         spin_until(lambda: subscriber.report()["ambient"]["status"] == "conflict")
+        spin_until(lambda: late_subscriber.report()["ambient"]["status"] == "conflict")
         spin_until(lambda: "ambient" not in subscriber.bindings)
         announces[0].close()
         announces[0] = None
@@ -138,6 +145,7 @@ def test_existing_consumer_discovers_new_sensor_robot_late_join_and_expiry():
         duplicate.close()
         announces[-1] = None
         spin_until(lambda: subscriber.report()["ambient"]["status"] == "offline")
+        spin_until(lambda: late_subscriber.report()["ambient"]["status"] == "offline")
         robot_timer.cancel()
     finally:
         for announce in announces:

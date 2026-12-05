@@ -69,12 +69,17 @@ class DeviceAnnouncer:
 class DeviceSubscriber:
     """Hot-plug data consumption. Discovery and data freshness are separate evidence."""
 
-    def __init__(self, node, station_id, mode, *, on_message=None):
+    def __init__(self, node, station_id, mode, *, on_message=None, subscribe_data=True):
+        if type(subscribe_data) is not bool or (not subscribe_data and on_message is not None):
+            raise ValueError(
+                "subscribe_data must be boolean; catalog-only readers have no callback"
+            )
         from std_msgs.msg import String
 
         self.node = node
         self.directory = DeviceDirectory(station_id, mode)
         self.on_message = on_message
+        self.subscribe_data = subscribe_data
         self.lock = threading.RLock()
         self.closed = False
         self.bindings, self.samples, self.errors = {}, {}, {}
@@ -99,7 +104,7 @@ class DeviceSubscriber:
         from rosidl_runtime_py.utilities import get_message
 
         with self.lock:
-            if self.closed:
+            if self.closed or not self.subscribe_data:
                 return
             snapshot = self.directory.snapshot()
             desired = {
@@ -231,7 +236,10 @@ class DeviceSubscriber:
                     continue
                 for role, endpoint in descriptor["topics"].items():
                     sample = self.samples.get(key, {}).get(role)
-                    reason, age = "waiting_for_data", None
+                    reason, age = (
+                        ("waiting_for_data" if self.subscribe_data else "not_subscribed"),
+                        None,
+                    )
                     if role in self.errors.get(key, {}):
                         reason = "unsupported_type:" + self.errors[key][role]
                     elif role in self.type_errors.get(key, {}):

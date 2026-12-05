@@ -86,8 +86,13 @@ owner = DeviceAnnouncer(node, {
 # 消费者不依赖设备型号或预先列出所有 ID；可按 kind、role、消息类型选择业务处理。
 reader = DeviceSubscriber(node, "mmc_coin_battery", "hardware",
     on_message=lambda device, role, message: handle(device, role, message))
+# 仅查看设备目录、由业务客户端自行读取数据时，避免重复订阅全部数据流。
+catalog = DeviceSubscriber(node, "mmc_coin_battery", "hardware", subscribe_data=False)
 # 退出时 reader.close(); owner.close()，然后销毁 node。
 ```
+
+`subscribe_data=False` 保留设备发现、冲突和超时检查，数据流报告 `not_subscribed`，
+不表示数据新鲜度；此模式不能同时指定 `on_message`。退出时也需调用 `catalog.close()`。
 
 订阅方需要安装对应 ROS 消息包。缺少消息包时该流报告 `unsupported_type`，其它
 设备继续工作。真实发布者的类型与声明不符时报告 `topic_type_mismatch`，不会把该流

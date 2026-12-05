@@ -77,7 +77,11 @@ class CalibrationConsole:
                     vendor=package / "web/vendor",
                     dashboard=f"http://127.0.0.1:{robot['ports'][self.mode]}",
                 )
-            self.devices = DeviceSubscriber(self.node, self.config["station_id"], self.mode)
+            # Robot clients and the selected image source own their data streams.
+            # The console needs discovery only, not a second subscription to every camera.
+            self.devices = DeviceSubscriber(
+                self.node, self.config["station_id"], self.mode, subscribe_data=False
+            )
             from std_msgs.msg import String
 
             self.observation_publisher = self.node.create_publisher(
