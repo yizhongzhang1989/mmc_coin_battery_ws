@@ -70,10 +70,32 @@ def validate_plan(plan):
         raise ValueError("hold_reference_revision must be a nonnegative integer")
     limit = plan.get("motor_velocity_limit_rad_s")
     goal_wait = plan.get("goal_wait_timeout_s", 35.0)
+    extended = plan.get("extended_settling")
+    if "extended_settling" in plan:
+        if (
+            not isinstance(extended, dict)
+            or set(extended) != {"goal_settle_time_s", "goal_timeout_s"}
+            or plan.get("sampling_mode", "record_only") != "record_only"
+            or plan.get("require_goal_success") is not True
+            or type(limit) not in (int, float)
+            or not 0 < limit <= 0.15
+            or "goal_wait_timeout_s" not in plan
+        ):
+            raise ValueError("extended settling requires an explicit monitored record-only goal")
+        dwell, timeout = extended["goal_settle_time_s"], extended["goal_timeout_s"]
+        if (
+            any(type(v) not in (int, float) or not math.isfinite(v) for v in (dwell, timeout))
+            or not 30 < dwell <= 360
+            or not dwell <= timeout <= 900
+            or type(goal_wait) not in (int, float)
+            or not math.isfinite(goal_wait)
+            or not timeout < goal_wait <= timeout + 5
+        ):
+            raise ValueError("invalid finite extended settling window or goal wait timeout")
     if (
         type(goal_wait) not in (int, float)
         or not math.isfinite(goal_wait)
-        or not 5 <= goal_wait <= 120
+        or not 5 <= goal_wait <= (905 if extended is not None else 120)
         or (
             "goal_wait_timeout_s" in plan
             and (
@@ -353,6 +375,18 @@ class Sampler:
         return state
 
     def move(self, pose, label):
+        extended = self.plan.get("extended_settling")
+        if extended is not None:
+            settings = self.robot.settings()
+            values = settings.get("values", {})
+            if not isinstance(values, dict):
+                raise AcquisitionFault("controller does not match declared extended settling")
+            for key in ("goal_settle_time", "goal_timeout"):
+                actual = values.get("motion." + key)
+                if type(actual) not in (int, float) or actual != extended[key + "_s"]:
+                    raise AcquisitionFault("controller does not match declared extended settling")
+            self.report["extended_settling_settings"] = settings
+            self.save()
         observation_pose = next(
             (
                 entry.get("predicted_observation_pose", pose)

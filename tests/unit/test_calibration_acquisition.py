@@ -1786,3 +1786,91 @@ def test_execution_rejects_stale_reference_before_acquiring_control(tmp_path):
     state["extra"]["hold_reference"]["revision"] = 3
     with pytest.raises(AcquisitionFault, match="hold reference"):
         sampler.state()
+
+
+def extended_plan():
+    p = plan()
+    p.update(
+        require_goal_success=True,
+        motor_velocity_limit_rad_s=0.15,
+        goal_wait_timeout_s=905,
+        extended_settling={"goal_settle_time_s": 360, "goal_timeout_s": 900},
+    )
+    return p
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"extended_settling": None},
+        {"extended_settling": {"goal_settle_time_s": True, "goal_timeout_s": 900}},
+        {"extended_settling": {"goal_settle_time_s": 361, "goal_timeout_s": 900}},
+        {"extended_settling": {"goal_settle_time_s": 360, "goal_timeout_s": 901}},
+        {"extended_settling": {"goal_settle_time_s": 360, "goal_timeout_s": 359}},
+        {"goal_wait_timeout_s": 900},
+        {"goal_wait_timeout_s": 906},
+        {"motor_velocity_limit_rad_s": 0.25},
+        {"require_goal_success": False},
+        {"sampling_mode": "marker_contact"},
+    ],
+)
+def test_extended_settling_requires_exact_finite_monitored_declaration(change):
+    p = extended_plan()
+    assert validate_plan(p) == p
+    p.update(change)
+    with pytest.raises(ValueError, match="extended settling"):
+        validate_plan(p)
+
+
+@pytest.mark.parametrize("actual", [None, {}, {"motion.goal_settle_time": 0.2}])
+def test_extended_settling_rejects_controller_mismatch_before_submission(tmp_path, actual):
+    class Robot:
+        def settings(self):
+            return {"values": actual}
+
+        def movel(self, *_args, **_kwargs):
+            pytest.fail("mismatched controller must never receive a trajectory")
+
+    sampler = Sampler(Robot(), {}, None, extended_plan(), tmp_path / "extended")
+    with pytest.raises(AcquisitionFault, match="declared extended settling"):
+        sampler.move(sampler.plan["start"], "test")
+    assert sampler.report["moves"] == []
+
+
+def test_declared_extended_wait_uses_live_settings_and_real_terminal(tmp_path, monkeypatch):
+    from mmc_coin_battery_station.calibration import acquisition
+
+    clock = [0.0]
+    monkeypatch.setattr(acquisition.time, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(
+        acquisition.time, "sleep", lambda seconds: clock.__setitem__(0, clock[0] + seconds)
+    )
+    p = extended_plan()
+
+    class Robot:
+        submitted = False
+
+        def settings(self):
+            return {
+                "revision": 7,
+                "values": {"motion.goal_settle_time": 360, "motion.goal_timeout": 900},
+            }
+
+        def movel(self, *_args, **_kwargs):
+            self.submitted = True
+            return {"id": "ours", "duration": 0.1}
+
+        def motion(self, _):
+            return {"status": "succeeded" if clock[0] >= 400 else "running", "progress": 1}
+
+    robot = Robot()
+    sampler = Sampler(robot, {}, None, p, tmp_path / "extended")
+    sampler.state = lambda: {
+        "mode": "movel",
+        "motion": {"id": "ours" if robot.submitted else "previous"},
+        "tcp_pose": p["start"],
+        "velocities": [0] * 6,
+    }
+    assert sampler.move(p["start"], "goal")["status"] == "succeeded"
+    assert 400 <= clock[0] < 401
+    assert sampler.report["extended_settling_settings"]["revision"] == 7
