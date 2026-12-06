@@ -1186,6 +1186,89 @@ def test_motion_observer_only_reads_and_preserves_a_failed_record(tmp_path):
     assert failure["hardware_commands_sent"] is False
 
 
+@pytest.mark.parametrize("image_format", ["jpeg", "png"])
+def test_motion_observer_keeps_bound_images_when_the_controller_reports_a_fault(
+    tmp_path, image_format
+):
+    import hashlib
+    import time
+
+    import cv2
+    import numpy as np
+    from industry_cv import Frame
+    from mmc_coin_battery_station.calibration.motion_observation import record
+
+    # A markerless image and an already-faulted controller remain diagnostic
+    # evidence. This client deliberately exposes no control or recovery API.
+    pixels = np.random.default_rng(17).integers(0, 256, (24, 32, 3), dtype=np.uint8)
+    directory = tmp_path / image_format
+
+    class Robot:
+        def state(self):
+            return {
+                "timestamp": time.time(),
+                "frames": {"revision": 2},
+                "mode": "fault",
+                "errors": ["original velocity event"],
+                "motion": {"id": "original", "status": "aborted"},
+            }
+
+        def settings(self):
+            return {"values": {}}
+
+    class Camera:
+        topic = "/diagnostic/image_raw"
+        health_topic = "/diagnostic/health"
+        mode = "hardware"
+        sequence = 0
+
+        def read(self, **_kwargs):
+            self.sequence += 1
+            if self.sequence > 1:
+                pending = json.loads((directory / "report.json").read_text())
+                assert pending["status"] == "observing"
+                assert pending["motion_authorized"] is False
+            return Frame(pixels.copy(), self.sequence, time.time(), time.monotonic(), 7)
+
+    result = record(
+        Robot(),
+        Camera(),
+        directory,
+        duration_s=0.12,
+        frame_interval_s=0.05,
+        image_format=image_format,
+    )
+    frames = [json.loads(line) for line in (directory / "frames.jsonl").read_text().splitlines()]
+    assert len(frames) >= 2
+    assert result["status"] == "observed" and result["frame_count"] == len(frames)
+    assert result["hardware_commands_sent"] is result["motion_authorized"] is False
+    assert result["lossless_images"] is (image_format == "png")
+    for frame in frames:
+        path = directory / frame["image"]
+        assert hashlib.sha256(path.read_bytes()).hexdigest() == frame["sha256"]
+        assert frame["source"] == {
+            "image_topic": Camera.topic,
+            "health_topic": Camera.health_topic,
+            "mode": "hardware",
+        }
+        assert frame["connection_id"] == 7
+        assert frame["before"]["mode"] == frame["after"]["mode"] == "fault"
+        assert frame["after"]["motion"]["status"] == "aborted"
+        if image_format == "png":
+            assert path.suffix == ".png" and np.array_equal(cv2.imread(str(path)), pixels)
+        else:
+            assert path.suffix == ".jpg"
+
+
+def test_invalid_observation_format_is_rejected_before_access_or_output(tmp_path):
+    from mmc_coin_battery_station.calibration.motion_observation import record
+
+    directory = tmp_path / "invalid"
+    with pytest.raises(ValueError, match="image format"):
+        record(None, None, directory, image_format="unsupported")
+    assert not directory.exists()
+
+
 @pytest.mark.parametrize("bad_rms", [2.1, float("nan"), -1.0])
 def test_contact_fit_cannot_replace_bad_final_frame_with_earlier_good_frame(tmp_path, bad_rms):
     import hashlib

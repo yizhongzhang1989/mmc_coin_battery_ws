@@ -1,6 +1,7 @@
 """Read-only camera and robot feedback recording during an independently owned task."""
 
 import argparse
+import hashlib
 import json
 import math
 import threading
@@ -12,21 +13,34 @@ import cv2
 from station_runtime.ros_image_source import RosImageSource
 
 
-def record(robot, camera, directory, *, duration_s=120, frame_interval_s=0.15):
+def record(robot, camera, directory, *, duration_s=120, frame_interval_s=0.15, image_format="jpeg"):
     if not math.isfinite(duration_s) or not 0 < duration_s <= 600:
         raise ValueError("observation duration must be within 0..600 seconds")
     if not math.isfinite(frame_interval_s) or not 0.05 <= frame_interval_s <= 1:
         raise ValueError("frame interval must be within 0.05..1 seconds")
+    if image_format not in ("jpeg", "png"):
+        raise ValueError("observation image format must be jpeg or png")
     root = Path(directory)
     root.mkdir(parents=True, exist_ok=False)
     result = {
         "status": "starting",
         "hardware_commands_sent": False,
+        "motion_authorized": False,
         "scope": "read-only recording; no lease, motion, stop, enable or parameter commands",
         "timestamp_scope": "host decode receipt; exposure time unavailable",
         "camera_topic": getattr(camera, "topic", None),
         "camera_mode": getattr(camera, "mode", None),
+        "image_format": image_format,
+        "lossless_images": image_format == "png",
     }
+
+    def save():
+        path = root / "report.json"
+        temporary = path.with_suffix(".tmp")
+        temporary.write_text(json.dumps(result, indent=2))
+        temporary.replace(path)
+
+    save()
     done = threading.Event()
     failures = []
     worker = None
@@ -39,6 +53,7 @@ def record(robot, camera, directory, *, duration_s=120, frame_interval_s=0.15):
             decoder_threads_applied=getattr(camera, "decoder_threads_applied", None),
             status="observing",
         )
+        save()
 
         def states():
             try:
@@ -72,13 +87,28 @@ def record(robot, camera, directory, *, duration_s=120, frame_interval_s=0.15):
                 if before["frames"] != initial["frames"] or after["frames"] != initial["frames"]:
                     raise RuntimeError("controller frame configuration changed")
                 sequence = frame.sequence
-                name = f"frame-{count:05}.jpg"
-                if not cv2.imwrite(str(root / name), frame.image, [cv2.IMWRITE_JPEG_QUALITY, 96]):
-                    raise RuntimeError("motion observation image write failed")
+                extension = ".png" if image_format == "png" else ".jpg"
+                parameters = (
+                    [cv2.IMWRITE_PNG_COMPRESSION, 1]
+                    if image_format == "png"
+                    else [cv2.IMWRITE_JPEG_QUALITY, 96]
+                )
+                encoded, data = cv2.imencode(extension, frame.image, parameters)
+                if not encoded:
+                    raise RuntimeError("motion observation image encoding failed")
+                name = f"frame-{count:05}{extension}"
+                contents = data.tobytes()
+                (root / name).write_bytes(contents)
                 stream.write(
                     json.dumps(
                         {
                             "image": name,
+                            "sha256": hashlib.sha256(contents).hexdigest(),
+                            "source": {
+                                "image_topic": getattr(camera, "topic", None),
+                                "health_topic": getattr(camera, "health_topic", None),
+                                "mode": getattr(camera, "mode", None),
+                            },
                             "sequence": sequence,
                             "connection_id": frame.connection_id,
                             "received_at_unix": frame.received_at_unix,
@@ -107,7 +137,7 @@ def record(robot, camera, directory, *, duration_s=120, frame_interval_s=0.15):
                 result.update(status="observation_stopped", error="feedback worker did not stop")
             elif failures:
                 result.update(status="observation_stopped", error="; ".join(failures))
-        (root / "report.json").write_text(json.dumps(result, indent=2))
+        save()
     if result["status"] != "observed":
         raise RuntimeError(result["error"])
     return result
@@ -118,6 +148,7 @@ def main():
     parser.add_argument("--plan", required=True, help="local ROS namespace and camera topics")
     parser.add_argument("--directory", required=True)
     parser.add_argument("--duration", type=float, default=120)
+    parser.add_argument("--image-format", choices=("jpeg", "png"), default="jpeg")
     parser.add_argument("--decoder-threads", type=int)
     args = parser.parse_args()
     if args.decoder_threads is not None:
@@ -138,7 +169,9 @@ def main():
                 mode=plan.get("camera_mode", "hardware"),
             )
         )
-        result = record(robot, camera, args.directory, duration_s=args.duration)
+        result = record(
+            robot, camera, args.directory, duration_s=args.duration, image_format=args.image_format
+        )
     print(
         json.dumps(
             {key: result[key] for key in ("status", "frame_count", "hardware_commands_sent")}
