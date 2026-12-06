@@ -11,7 +11,7 @@ import json
 import numpy as np
 
 POLICY = "april36h11_partial_cells_v1"
-CORNER_POLICY = "april36h11_corner_occlusion_v2"
+CORNER_POLICY = "april36h11_corner_window_v3"
 _PARAMETERS = {
     "minimum_other_corners": 24,
     "maximum_reprojection_rms_px": 1.0,
@@ -44,6 +44,7 @@ def _parameters(policy, occlusion_corner):
     return {
         **_PARAMETERS,
         "maximum_damaged_cells": 16,
+        "require_connected_damage": False,
         "occlusion_corner": occlusion_corner,
         "damage_window_cells": [r, c, r + 4, c + 4],
     }
@@ -162,9 +163,10 @@ def _damage(inspection, parameters):
     extent = [max(p[k] for p in damaged) - min(p[k] for p in damaged) + 1 for k in (0, 1)]
     window = parameters.get("damage_window_cells")
     return {
-        "compact": not pending
+        "compact": (not pending or not parameters.get("require_connected_damage", True))
         and len(damaged) <= parameters["maximum_damaged_cells"]
         and max(extent) <= parameters["maximum_damage_extent_cells"],
+        "observed_damage_connected": not pending,
         "cells": [list(p) for p in sorted(damaged)],
         "extent": extent,
         "within_declared_corner": window is None

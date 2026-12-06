@@ -229,7 +229,6 @@ def test_explicit_corner_accepts_four_erased_data_cells_and_twelve_border_cells(
     [
         "wrong_corner",
         "shifted_window",
-        "disconnected",
         "five_data_cells",
         "confident_wrong_inside_window",
         "confident_wrong_outside_window",
@@ -255,10 +254,6 @@ def test_corner_window_never_masks_bits_or_follows_a_changed_occluder(scene, bad
         for row, col in [(5, 8), (6, 8)]:
             obscure_cell(image, row, col)
         failed_check = "declared_corner"
-    elif bad == "disconnected":
-        for row, col in [(6, 6), (9, 9)]:
-            obscure_cell(image, row, col)
-        failed_check = "compact_damage"
     elif bad == "five_data_cells":
         for row, col in [(5, 6), (6, 6), (6, 7), (7, 6), (7, 7)]:
             obscure_cell(image, row, col)
@@ -289,6 +284,7 @@ def test_corner_window_never_masks_bits_or_follows_a_changed_occluder(scene, bad
         (CORNER_POLICY, [6, 6]),
         ("april36h11_partial_cells_v1", "bottom_right"),
         ("unrecognized", "bottom_right"),
+        ("april36h11_corner_occlusion_v2", "bottom_right"),
     ],
 )
 def test_corner_policy_cannot_be_implicitly_selected_or_relocated(scene, policy, corner):
@@ -335,6 +331,28 @@ def test_corner_policy_still_requires_a_complete_reference_and_frozen_window(sce
     ).hexdigest()
     with pytest.raises(ValueError, match="reference or camera context changed"):
         assess_marker_identity(calibration, image, intrinsics, reference, camera_id="fixed")
+
+
+def test_corner_window_does_not_treat_reliability_mask_as_an_occluder_segmentation(scene):
+    calibration, image, intrinsics, _ = scene
+    reference = make_marker_identity_reference(
+        calibration,
+        image,
+        intrinsics,
+        4,
+        camera_id="fixed",
+        policy=CORNER_POLICY,
+        occlusion_corner="bottom_right",
+    )
+    for row, col in [(6, 6), (9, 9)]:
+        obscure_cell(image, row, col)
+    result = assess_marker_identity(calibration, image, intrinsics, reference, camera_id="fixed")
+    assert result["status"] == "partial_code_match"
+    assert not result["damage"]["observed_damage_connected"]
+    assert result["damage"]["within_declared_corner"]
+    assert result["inspection"]["known_data_cells"] == 35
+    assert result["inspection"]["minimum_mismatch_count"] == 0
+    assert not result["motion_authorized"] and not result["physical_marker_centering_verified"]
 
 
 @pytest.fixture
