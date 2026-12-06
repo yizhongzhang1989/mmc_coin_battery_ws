@@ -23,6 +23,20 @@ Dashboard 的自检与保持操作使用 ROS 服务。机器人型号、CAN 接�
 
 抽取验收：包内不包含 `mmc_coin_battery`、电池/PCB 配方、用户绝对路径、真实设备地址、实际标定；单独安装可导入核心，非 ROS 测试不导入 rclpy；公共修改同时运行所有使用工位的契约测试。
 
+独立安装需要同一依赖清单解析出的 `robot_runtime_common`、`robot_status_redis`
+以及本包三个 wheel；当前不能假定前两个包已发布到公共包索引。构建脚本可用
+`python scripts/runtime_projects.py` 获取依赖源码目录。核心不需要本站应用、
+控制器、视觉包或 ROS；ROS 适配器另需部署环境提供 `rclpy` 和标准消息包。
+
+`tests/ros/test_reference_portability.py` 是独立工位契约用例，可复制到仓库外，
+在仅安装上述三个 wheel 和 pytest、另接入系统 ROS 的环境运行。它不导入本站
+应用，分别从临时 JSON 创建两个工位，接收四轴、七轴及两轴的合成反馈，检查
+相同机器人 ID 在不同命名空间中的隔离、错误／失联／过期反馈、自检服务、
+任务注册及请求缓存隔离，并核对节点没有控制客户端或运动发布者。
+测试须显式设置 `MMC_TEST_ROS=1`、空闲 `ROS_DOMAIN_ID` 和
+`ROS_LOCALHOST_ONLY=1`；Redis 在此测试中关闭，不连接现场设备。
+这证明只读运行包可复用，不代表第二个实际工位或运动流程已验收。
+
 设备扩展使用 `DeviceAnnouncer` 声明 `/<station_id>/devices`，已有 `DeviceSubscriber`
 按类型动态订阅，分别报告实例存活与实际数据新鲜度；重复身份、错误类型、失联及
 过期不会触发动作。`station_runtime.ros_device` 可为现有 ROS 驱动附着声明。

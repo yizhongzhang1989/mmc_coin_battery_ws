@@ -5,19 +5,27 @@ jobs:
     runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
+        with:
+          submodules: recursive
       - uses: actions/setup-python@v5
         with:
           python-version: '3.10'
       - run: |
           python -m venv .venv
-          .venv/bin/pip install -r requirements-dev.txt -e templates/station_reference/ros2/station_runtime -e ros2/mmc_coin_battery_station
+          bash scripts/bootstrap.sh
       - run: bash scripts/test.sh -rs
       - run: |
+          while IFS= read -r project; do
+            .venv/bin/python -m build --wheel --outdir dist "$project"
+          done < <(python scripts/runtime_projects.py)
           .venv/bin/python -m build --wheel --outdir dist templates/station_reference/ros2/station_runtime
           .venv/bin/python -m build --wheel --outdir dist ros2/mmc_coin_battery_station
+          python -m venv /tmp/reference-wheel-check
+          /tmp/reference-wheel-check/bin/pip install dist/robot_runtime_common-*.whl dist/robot_status_redis-*.whl dist/station_runtime-*.whl
           python -m venv /tmp/station-wheel-check
           /tmp/station-wheel-check/bin/pip install dist/*.whl
           cd /tmp
+          /tmp/reference-wheel-check/bin/python -I -c 'from station_runtime.runtime import StationRuntime; from station_runtime.config import StationConfig; from importlib.util import find_spec; assert all(find_spec(name) is None for name in ("mmc_coin_battery_station", "robot_application_toolkit", "industry_cv", "piper_control", "nero_control", "rclpy"))'
           /tmp/station-wheel-check/bin/station-cli self-check
           /tmp/station-wheel-check/bin/station-cli plan board_to_board
   vision:
@@ -30,8 +38,10 @@ jobs:
         with:
           python-version: '3.10'
       - run: |
+          runtime_projects=()
+          while IFS= read -r project; do runtime_projects+=(-e "$project"); done < <(python scripts/runtime_projects.py)
           python -m pip install -r requirements-dev.txt -r requirements-vision.txt -e 'third_party/industry_cv[dev,calibration,reconstruction]'
-          python -m pip install -e 'third_party/robot_application_toolkit/ros2/robot_application_toolkit[calibration]'
+          python -m pip install "${runtime_projects[@]}" -e 'third_party/robot_application_toolkit/ros2/robot_application_toolkit[calibration]'
           python -m pip install -e templates/station_reference/ros2/station_runtime -e ros2/mmc_coin_battery_station
           PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest third_party/industry_cv/tests -q
           PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/unit tests/vision -q
@@ -48,7 +58,9 @@ jobs:
         with:
           python-version: '3.10'
       - run: |
-          python -m pip install -e 'third_party/robot_application_toolkit/ros2/robot_application_toolkit[calibration]' -e 'third_party/nero_control[dev]' -e 'third_party/piper_control[dev]'
+          runtime_projects=()
+          while IFS= read -r project; do runtime_projects+=(-e "$project"); done < <(python scripts/runtime_projects.py)
+          python -m pip install "${runtime_projects[@]}" -e 'third_party/robot_application_toolkit/ros2/robot_application_toolkit[calibration]' -e 'third_party/nero_control[dev]' -e 'third_party/piper_control[dev]'
           PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest third_party/robot_application_toolkit/tests/test_client.py third_party/robot_application_toolkit/tests/test_station_primitives.py -q
       - working-directory: third_party/nero_control
         run: PYTEST_DISABLE_PLUGIN_AUTOLOAD=1 python -m pytest tests/test_controller.py tests/test_api.py tests/test_control_lease.py tests/test_reference_frames.py tests/test_planning.py -q
