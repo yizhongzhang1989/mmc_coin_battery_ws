@@ -548,6 +548,12 @@ class Sampler:
                 raise OSError("image write failed")
             result["cameras"][name] = {
                 "image": path.name,
+                "sha256": hashlib.sha256(path.read_bytes()).hexdigest(),
+                "source": {
+                    "image_topic": getattr(camera, "topic", None),
+                    "health_topic": getattr(camera, "health_topic", None),
+                    "mode": getattr(camera, "mode", None),
+                },
                 "received_at_unix": frame.received_at_unix,
                 "received_monotonic": frame.received_monotonic,
                 "connection_id": frame.connection_id,

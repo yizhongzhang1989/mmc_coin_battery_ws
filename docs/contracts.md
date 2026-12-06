@@ -105,6 +105,10 @@ stateDiagram-v2
 `marker_contact` 使用冻结的完整原生板几何和唯一 `native_marker_id`，首次接近前、
 每轮修正前及最终下压前均核对顶视目标。下压前重新估计腕部板位姿，要求预测轴线
 仍在原收敛阈值及自由间隙内；目标消失或板位置改变则停止本次实验，不自动改选或重试。
+默认要求完整原生四角；计划可显式绑定[有限部分码元策略](marker_identity_evidence.md)，
+冻结完整参考、内参和固定相机 topic。该路径重新识别带哈希的当前原图，识别前后
+检查双时钟帧龄不超过 1.5 秒，拒绝来源改变、重复帧和连接变化。部分匹配不会把
+`target_directly_observed` 改为真，也不放宽几何、控制权和停止条件。
 已知模型、光学收敛和弹簧接触不授予 `physical_marker_centering_verified`；该字段及
 `controller_frame_installed` 仍为 false。合成闭环只验证软件行为，不是实物数字孪生验收。
 

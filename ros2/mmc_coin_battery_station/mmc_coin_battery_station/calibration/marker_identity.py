@@ -30,7 +30,7 @@ def _digest(value):
     ).hexdigest()
 
 
-def _context(calibration, image, intrinsics, camera_id):
+def _camera_context(calibration, intrinsics, camera_id):
     config = calibration.pattern_config
     if (
         config["pattern_id"] != "grid_board"
@@ -40,6 +40,18 @@ def _context(calibration, image, intrinsics, camera_id):
         raise ValueError("this site policy requires AprilTag 36h11 with two border cells")
     if not isinstance(camera_id, str) or not camera_id.strip():
         raise ValueError("explicit camera identity required")
+    return {
+        "camera_id": camera_id,
+        "pattern_sha256": calibration.pattern_sha256,
+        "dictionary_bytes_sha256": hashlib.sha256(
+            calibration.pattern.aruco_dict.bytesList.tobytes()
+        ).hexdigest(),
+        "intrinsics_sha256": _digest(intrinsics),
+    }
+
+
+def _context(calibration, image, intrinsics, camera_id):
+    context = _camera_context(calibration, intrinsics, camera_id)
     image = np.asarray(image)
     if (
         image.dtype != np.uint8
@@ -50,12 +62,7 @@ def _context(calibration, image, intrinsics, camera_id):
     ):
         raise ValueError("original uint8 image must match fixed-camera intrinsics dimensions")
     return {
-        "camera_id": camera_id,
-        "pattern_sha256": calibration.pattern_sha256,
-        "dictionary_bytes_sha256": hashlib.sha256(
-            calibration.pattern.aruco_dict.bytesList.tobytes()
-        ).hexdigest(),
-        "intrinsics_sha256": _digest(intrinsics),
+        **context,
         "image_shape": list(image.shape),
         "image_pixels_sha256": hashlib.sha256(image.tobytes()).hexdigest(),
     }
@@ -132,6 +139,27 @@ def _damage(inspection):
     }
 
 
+def validate_marker_identity_reference(calibration, intrinsics, reference, *, camera_id, marker_id):
+    """Check a task's frozen identity context before opening runtime clients."""
+    context = _camera_context(calibration, intrinsics, camera_id)
+    evidence = reference["evidence"]
+    shape = evidence["context"]["image_shape"]
+    if (
+        reference["sha256"] != _digest(evidence)
+        or evidence["policy"] != POLICY
+        or evidence["parameters"] != _PARAMETERS
+        or type(marker_id) is not int
+        or evidence["marker_id"] != marker_id
+        or any(context[k] != evidence["context"][k] for k in context)
+        or len(shape) not in (2, 3)
+        or (len(shape) == 3 and shape[2] != 3)
+        or shape[:2][::-1] != intrinsics["image_size"]
+        or not evidence["inspection"]["strict_decode"]["found"]
+        or not _matches(evidence["inspection"], evidence["marker_id"])
+    ):
+        raise ValueError("frozen complete identity reference or camera context changed")
+
+
 def assess_marker_identity(calibration, image, intrinsics, reference, *, camera_id):
     """Evaluate fixed-view code evidence under an explicit, bounded site policy.
 
@@ -142,23 +170,10 @@ def assess_marker_identity(calibration, image, intrinsics, reference, *, camera_
     """
     context = _context(calibration, image, intrinsics, camera_id)
     evidence = reference["evidence"]
-    if (
-        reference["sha256"] != _digest(evidence)
-        or evidence["policy"] != POLICY
-        or evidence["parameters"] != _PARAMETERS
-        or any(
-            context[k] != evidence["context"][k]
-            for k in (
-                "camera_id",
-                "pattern_sha256",
-                "dictionary_bytes_sha256",
-                "intrinsics_sha256",
-                "image_shape",
-            )
-        )
-        or not evidence["inspection"]["strict_decode"]["found"]
-        or not _matches(evidence["inspection"], evidence["marker_id"])
-    ):
+    validate_marker_identity_reference(
+        calibration, intrinsics, reference, camera_id=camera_id, marker_id=evidence["marker_id"]
+    )
+    if context["image_shape"] != evidence["context"]["image_shape"]:
         raise ValueError("frozen complete identity reference or camera context changed")
     result = {
         "policy": POLICY,

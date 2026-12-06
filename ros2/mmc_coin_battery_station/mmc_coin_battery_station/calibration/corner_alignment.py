@@ -18,6 +18,7 @@ from robot_application_toolkit.tool_geometry import pose_matrix
 from .acquisition import AcquisitionFault, ObservationRejected, Sampler, pose_distance
 from .contact import ContactSampler, probe_direction, validate_contact_plan
 from .contact_planes import image_mask
+from .marker_identity_runtime import MarkerIdentityRuntime
 
 
 def checked_file(definition):
@@ -100,7 +101,51 @@ def checked_marker_board(plan, calibration):
     marker_center_reference(reference, config["native_marker_id"])
     if calibration.ordered_corners() != reference["corner_sequence"]:
         raise ValueError("marker reference differs from the current native board geometry")
+    inputs = checked_marker_identity_inputs(plan, reference)
+    if inputs is not None:
+        MarkerIdentityRuntime(calibration, inputs, config["native_marker_id"])
     return reference
+
+
+def checked_marker_identity_inputs(plan, target_reference):
+    """Optional partial-code policy must be bound explicitly to this task and source."""
+    config = plan["corner_alignment"]
+    if "marker_identity" not in config:
+        return None
+    binding = config["marker_identity"]
+    if (
+        plan.get("sampling_mode") != "marker_contact"
+        or "native_marker_id" not in config
+        or not isinstance(binding, dict)
+        or set(binding) != {"reference", "intrinsics", "image_topic", "health_topic"}
+        or plan.get("camera_mode", "hardware") != "hardware"
+        or binding["image_topic"] != plan.get("camera_topics", {}).get("fixed")
+        or binding["health_topic"] != plan.get("camera_health_topics", {}).get("fixed")
+    ):
+        raise ValueError("marker identity requires explicit fixed-camera task source binding")
+    reference = json.loads(checked_file(binding["reference"]).read_text())
+    intrinsics = json.loads(checked_file(binding["intrinsics"]).read_text())
+    evidence = reference["evidence"]
+    context = evidence["context"]
+    if (
+        evidence["marker_id"] != config["native_marker_id"]
+        or context["camera_id"] != binding["image_topic"]
+        or context["pattern_sha256"] != target_reference["pattern_sha256"]
+        or intrinsics["image_size"]
+        != target_reference["cameras"]["fixed"]["observation"]["image_size"]
+    ):
+        raise ValueError("marker identity reference differs from frozen task target or camera")
+    return {
+        "reference": reference,
+        "intrinsics": intrinsics,
+        "reference_file_sha256": binding["reference"]["sha256"],
+        "intrinsics_file_sha256": binding["intrinsics"]["sha256"],
+        "source": {
+            "image_topic": binding["image_topic"],
+            "health_topic": binding["health_topic"],
+            "mode": "hardware",
+        },
+    }
 
 
 def load_corner_inputs(plan):
@@ -134,6 +179,7 @@ def load_corner_inputs(plan):
         json.loads(files[key].read_text())
         for key in ("camera_solution", "contact_solution", "mask", "target_reference")
     )
+    checked_marker_identity_inputs(plan, reference)
     if (
         candidate["camera_solution_sha256"] != config["camera_solution"]["sha256"]
         or camera["frames"] != plan["frames"]
@@ -281,6 +327,14 @@ class CornerAlignmentSampler(ContactSampler):
             if "native_marker_id" in plan["corner_alignment"]
             else None
         )
+        identity_inputs = checked_marker_identity_inputs(plan, self.marker_reference)
+        self.marker_identity_runtime = (
+            MarkerIdentityRuntime(
+                toolkit.calibration, identity_inputs, plan["corner_alignment"]["native_marker_id"]
+            )
+            if identity_inputs is not None
+            else None
+        )
         self.alignment_active = False
         super().__init__(robot, cameras, toolkit, plan, directory, overview=overview)
         self.report["corner_alignment"] = []
@@ -330,12 +384,22 @@ class CornerAlignmentSampler(ContactSampler):
         self.save()
 
     def check_marker_sample(self, sample):
+        if "marker_identity" in self.plan["corner_alignment"]:
+            result = self.marker_identity_runtime.check(
+                sample, self.directory, self.cameras["fixed"]
+            )
+            self.report.setdefault("marker_identity_checks", []).append(result)
+            self.save()
+            if result["status"] == "rejected":
+                raise AcquisitionFault(result["rejection_reason"])
+            return result
         require_marker_visible(
             sample["cameras"]["fixed"]["observation"],
             self.plan["corner_alignment"]["native_marker_id"],
             self.camera["pattern_sha256"],
             self.marker_reference["cameras"]["fixed"]["observation"]["image_size"],
         )
+        return {"status": "native_corners", "native_target_corners_observed": True}
 
     def alignment_geometry(self, sample):
         intrinsics = self.camera["wrist_intrinsics"]
@@ -433,8 +497,9 @@ class CornerAlignmentSampler(ContactSampler):
                         if retry == 3:
                             raise AcquisitionFault("corner observation remained unstable") from exc
                 sample = self.report["samples"][-1]
+                identity = None
                 if "native_marker_id" in config:
-                    self.check_marker_sample(sample)
+                    identity = self.check_marker_sample(sample)
                 observation, fit, geometry = self.alignment_geometry(sample)
                 row = {
                     "id": entry["id"],
@@ -445,12 +510,13 @@ class CornerAlignmentSampler(ContactSampler):
                     "geometry": geometry,
                     "board_pose": fit,
                     "target_directly_observed": (
-                        True
+                        identity["native_target_corners_observed"]
                         if "native_marker_id" in config
                         else config["native_corner_index"] in observation.get("corner_indices", [])
                         if "native_corner_index" in config
                         else config["marker_id"] in observation.get("point_ids", [])
                     ),
+                    "marker_identity_status": identity["status"] if identity else None,
                     "converged": False,
                 }
                 self.report["corner_alignment"].append(row)
