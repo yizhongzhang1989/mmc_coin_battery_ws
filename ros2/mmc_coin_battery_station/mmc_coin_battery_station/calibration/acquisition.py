@@ -642,6 +642,7 @@ class Sampler:
             old_signals[sig] = signal.signal(sig, lambda *_: self.cancel.set())
         done = threading.Event()
         worker = None
+        sampling_completed = False
         try:
             self.robot.acquire_control(self.owner, 3)
             self.owned = True
@@ -681,7 +682,12 @@ class Sampler:
                             raise
                         self.state()
                         time.sleep(0.5)
-            self.report["status"] = "captured"
+            sampling_completed = True
+            # Guard cleanup persists snapshots using this same report. Keep its
+            # durable status nonterminal until observation, restoration and lease
+            # release have all returned; abrupt exit must not leave "captured".
+            self.report["status"] = "stopping"
+            self.save()
         except BaseException as exc:
             self.report.update(status="stopped", error=str(exc))
             raise
@@ -727,10 +733,24 @@ class Sampler:
                     worker.join(timeout=3)
             for sig, old in old_signals.items():
                 signal.signal(sig, old)
+            if (
+                sampling_completed
+                and not self.report.get("cleanup_error")
+                and not self.report.get("error")
+            ):
+                if self.cancel.is_set() or self.failures:
+                    self.report.update(
+                        status="stopped",
+                        error="acquisition interrupted during cleanup: " + "; ".join(self.failures),
+                    )
+                else:
+                    self.report["status"] = "captured"
             self.save()
             if self.report.get("cleanup_error") and not self.report.get("error"):
                 raise AcquisitionFault(self.report["cleanup_error"])
-            if self.report.get("post_stop_failure"):
+            if self.report.get("post_stop_failure") or (
+                sampling_completed and self.report.get("error")
+            ):
                 raise AcquisitionFault(self.report["error"])
 
 

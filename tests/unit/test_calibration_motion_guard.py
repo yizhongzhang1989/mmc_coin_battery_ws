@@ -1,5 +1,7 @@
 import copy
 import json
+import multiprocessing
+import os
 
 import pytest
 from mmc_coin_battery_station.calibration import motion_guard
@@ -463,6 +465,113 @@ def test_sampler_restores_before_releasing_and_keeps_renewal_active(
     ]
     assert sampler.report["status"] == "captured"
     assert not sampler.report["motor_velocity_guard"]["restore_required"]
+
+
+@pytest.mark.parametrize("limit", [None, 0.15])
+def test_capture_status_stays_nonterminal_until_release(
+    tmp_path, monkeypatch, clock, acquisition, limit
+):
+    robot = Robot()
+    sampler = make_sampler(tmp_path, monkeypatch, robot, acquisition, limit=limit)
+    report_path = sampler.directory / "report.json"
+    saved = []
+    original_save = sampler.save
+
+    def save():
+        original_save()
+        saved.append(json.loads(report_path.read_text()))
+
+    monkeypatch.setattr(sampler, "save", save)
+    if sampler.motor_guard is not None:
+        sampler.motor_guard.save = save
+    release = robot.release_control
+
+    def release_control():
+        assert json.loads(report_path.read_text())["status"] == "stopping"
+        assert all(row["status"] != "captured" for row in saved)
+        release()
+
+    monkeypatch.setattr(robot, "release_control", release_control)
+    sampler.run()
+    assert saved[-1]["status"] == "captured"
+    assert all(row["status"] != "captured" for row in saved[:-1])
+    assert robot.actions[-1] == ("release",)
+
+
+@pytest.mark.skipif("fork" not in multiprocessing.get_all_start_methods(), reason="requires fork")
+@pytest.mark.parametrize("cutoff", ["stop", "observation", "release", "released"])
+def test_process_exit_during_cleanup_never_leaves_captured_report(
+    tmp_path, monkeypatch, clock, acquisition, cutoff
+):
+    robot = Robot()
+    sampler = make_sampler(tmp_path, monkeypatch, robot, acquisition)
+    original_stop = robot.stop
+    original_finish = sampler.motor_guard.finish
+    original_release = robot.release_control
+
+    def stop():
+        if cutoff == "stop":
+            os._exit(73)
+        original_stop()
+
+    def finish(client):
+        if cutoff == "observation":
+            # Reproduce a guard snapshot saved before the full stop window.
+            sampler.motor_guard.report["motor_velocity_guard"]["post_stop_observed_s"] = 3
+            sampler.motor_guard.save()
+            os._exit(73)
+        original_finish(client)
+
+    def release():
+        if cutoff == "release":
+            os._exit(73)
+        original_release()
+        if cutoff == "released":
+            os._exit(73)
+
+    monkeypatch.setattr(robot, "stop", stop)
+    monkeypatch.setattr(sampler.motor_guard, "finish", finish)
+    monkeypatch.setattr(robot, "release_control", release)
+    child = multiprocessing.get_context("fork").Process(target=sampler.run)
+    child.start()
+    try:
+        child.join(timeout=5)
+        assert child.exitcode == 73
+    finally:
+        if child.is_alive():
+            child.kill()
+            child.join(timeout=5)
+        child.close()
+    stored = json.loads((sampler.directory / "report.json").read_text())
+    assert stored["status"] == "stopping"
+    assert "error" not in stored
+    if cutoff == "observation":
+        assert stored["motor_velocity_guard"]["post_stop_observed_s"] == 3
+        assert stored["motor_velocity_guard"]["restore_required"]
+
+
+@pytest.mark.parametrize("interrupt", ["cancel", "renewal"])
+def test_cleanup_interruption_cannot_be_promoted_to_success(
+    tmp_path, monkeypatch, clock, acquisition, interrupt
+):
+    robot = Robot()
+    sampler = make_sampler(tmp_path, monkeypatch, robot, acquisition)
+    original_finish = sampler.motor_guard.finish
+
+    def finish(client):
+        if interrupt == "cancel":
+            sampler.cancel.set()
+        else:
+            sampler.failures.append("TimeoutError during lease renewal")
+        original_finish(client)
+
+    monkeypatch.setattr(sampler.motor_guard, "finish", finish)
+    with pytest.raises(acquisition.AcquisitionFault, match="interrupted during cleanup"):
+        sampler.run()
+    stored = json.loads((sampler.directory / "report.json").read_text())
+    assert stored["status"] == "stopped"
+    assert stored["motor_velocity_guard"]["status"] == "restored"
+    assert robot.actions[-1] == ("release",)
 
 
 def test_sampler_refuses_motion_until_monitor_is_ready(tmp_path, monkeypatch, clock, acquisition):
