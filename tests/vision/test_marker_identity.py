@@ -18,6 +18,7 @@ from mmc_coin_battery_station.calibration.corner_alignment import (
     checked_marker_identity_inputs,
 )
 from mmc_coin_battery_station.calibration.marker_identity import (
+    CORNER_POLICY,
     assess_marker_identity,
     make_marker_identity_reference,
 )
@@ -181,6 +182,159 @@ def test_frozen_provenance_cannot_be_changed(scene, bad):
         image = image[:-1]
     with pytest.raises(ValueError):
         assess_marker_identity(calibration, image, intrinsics, reference, camera_id=camera_id)
+
+
+@pytest.mark.parametrize(
+    "corner,origin",
+    [
+        ("top_left", (0, 0)),
+        ("top_right", (0, 6)),
+        ("bottom_left", (6, 0)),
+        ("bottom_right", (6, 6)),
+    ],
+)
+def test_explicit_corner_accepts_four_erased_data_cells_and_twelve_border_cells(
+    scene, corner, origin
+):
+    calibration, image, intrinsics, original = scene
+    reference = make_marker_identity_reference(
+        calibration,
+        image,
+        intrinsics,
+        4,
+        camera_id="fixed",
+        policy=CORNER_POLICY,
+        occlusion_corner=corner,
+    )
+    frozen = copy.deepcopy(reference)
+    for row in range(origin[0], origin[0] + 4):
+        for col in range(origin[1], origin[1] + 4):
+            obscure_cell(image, row, col)
+    result = assess_marker_identity(calibration, image, intrinsics, reference, camera_id="fixed")
+    assert result["status"] == "partial_code_match"
+    assert result["inspection"]["known_data_cells"] == 32
+    assert result["inspection"]["candidate_margin_bits"] >= 7
+    assert len(result["damage"]["cells"]) == 16 and result["damage"]["within_declared_corner"]
+    assert not result["inspection"]["strict_decode"]["found"]
+    assert not result["native_target_corners_observed"] and not result["motion_authorized"]
+    assert reference == frozen
+    result["parameters"]["damage_window_cells"][0] = 99
+    assert reference == frozen
+    legacy = assess_marker_identity(calibration, image, intrinsics, original, camera_id="fixed")
+    assert legacy["status"] == "rejected" and "compact_damage" in legacy["rejection_reasons"]
+
+
+@pytest.mark.parametrize(
+    "bad",
+    [
+        "wrong_corner",
+        "shifted_window",
+        "disconnected",
+        "five_data_cells",
+        "confident_wrong_inside_window",
+        "confident_wrong_outside_window",
+        "rotation",
+        "board_moved",
+    ],
+)
+def test_corner_window_never_masks_bits_or_follows_a_changed_occluder(scene, bad):
+    calibration, image, intrinsics, _ = scene
+    reference = make_marker_identity_reference(
+        calibration,
+        image,
+        intrinsics,
+        4,
+        camera_id="fixed",
+        policy=CORNER_POLICY,
+        occlusion_corner="bottom_right",
+    )
+    if bad == "wrong_corner":
+        obscure_cell(image, 0, 0)
+        failed_check = "declared_corner"
+    elif bad == "shifted_window":
+        for row, col in [(5, 8), (6, 8)]:
+            obscure_cell(image, row, col)
+        failed_check = "declared_corner"
+    elif bad == "disconnected":
+        for row, col in [(6, 6), (9, 9)]:
+            obscure_cell(image, row, col)
+        failed_check = "compact_damage"
+    elif bad == "five_data_cells":
+        for row, col in [(5, 6), (6, 6), (6, 7), (7, 6), (7, 7)]:
+            obscure_cell(image, row, col)
+        failed_check = "data_coverage"
+    elif bad.startswith("confident_wrong"):
+        row, col = (6, 6) if bad.endswith("inside_window") else (2, 2)
+        y, x = 270 + row * 16, 270 + col * 16
+        image[y : y + 16, x : x + 16] = 255 - image[y : y + 16, x : x + 16]
+        failed_check = "zero_mismatch"
+    elif bad == "rotation":
+        image[270:430, 270:430] = np.rot90(image[270:430, 270:430]).copy()
+        failed_check = "frozen_identity_and_rotation"
+    else:
+        image[:] = cv2.warpAffine(
+            image, np.float64([[1, 0, 3], [0, 1, 0]]), (700, 700), borderValue=255
+        )
+        failed_check = "fixed_board_stable"
+    result = assess_marker_identity(calibration, image, intrinsics, reference, camera_id="fixed")
+    assert result["status"] == "rejected" and failed_check in result["rejection_reasons"]
+    assert not result["motion_authorized"]
+
+
+@pytest.mark.parametrize(
+    "policy,corner",
+    [
+        (CORNER_POLICY, None),
+        (CORNER_POLICY, "nearest"),
+        (CORNER_POLICY, [6, 6]),
+        ("april36h11_partial_cells_v1", "bottom_right"),
+        ("unrecognized", "bottom_right"),
+    ],
+)
+def test_corner_policy_cannot_be_implicitly_selected_or_relocated(scene, policy, corner):
+    calibration, image, intrinsics, _ = scene
+    with pytest.raises(ValueError, match="corner selection"):
+        make_marker_identity_reference(
+            calibration,
+            image,
+            intrinsics,
+            4,
+            camera_id="fixed",
+            policy=policy,
+            occlusion_corner=corner,
+        )
+
+
+def test_corner_policy_still_requires_a_complete_reference_and_frozen_window(scene):
+    calibration, image, intrinsics, _ = scene
+    reference = make_marker_identity_reference(
+        calibration,
+        image,
+        intrinsics,
+        4,
+        camera_id="fixed",
+        policy=CORNER_POLICY,
+        occlusion_corner="bottom_right",
+    )
+    obscure_cell(image, 9, 9)
+    with pytest.raises(ValueError, match="complete selected code"):
+        make_marker_identity_reference(
+            calibration,
+            image,
+            intrinsics,
+            4,
+            camera_id="fixed",
+            policy=CORNER_POLICY,
+            occlusion_corner="bottom_right",
+        )
+    reference["evidence"]["parameters"]["damage_window_cells"][0] = 5
+    # Rehashing an edited envelope does not turn it into a supported policy.
+    evidence = reference["evidence"]
+    reference["sha256"] = hashlib.sha256(
+        json.dumps(evidence, sort_keys=True, allow_nan=False, separators=(",", ":")).encode()
+    ).hexdigest()
+    with pytest.raises(ValueError, match="reference or camera context changed"):
+        assess_marker_identity(calibration, image, intrinsics, reference, camera_id="fixed")
 
 
 @pytest.fixture

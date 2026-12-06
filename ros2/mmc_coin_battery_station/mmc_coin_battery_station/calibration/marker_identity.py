@@ -11,6 +11,7 @@ import json
 import numpy as np
 
 POLICY = "april36h11_partial_cells_v1"
+CORNER_POLICY = "april36h11_corner_occlusion_v2"
 _PARAMETERS = {
     "minimum_other_corners": 24,
     "maximum_reprojection_rms_px": 1.0,
@@ -22,6 +23,30 @@ _PARAMETERS = {
     "maximum_damaged_cells": 8,
     "maximum_damage_extent_cells": 4,
 }
+_CORNER_ORIGINS = {
+    "top_left": (0, 0),
+    "top_right": (0, 6),
+    "bottom_left": (6, 0),
+    "bottom_right": (6, 6),
+}
+
+
+def _parameters(policy, occlusion_corner):
+    if policy == POLICY and occlusion_corner is None:
+        return dict(_PARAMETERS)
+    if (
+        policy != CORNER_POLICY
+        or not isinstance(occlusion_corner, str)
+        or occlusion_corner not in _CORNER_ORIGINS
+    ):
+        raise ValueError("identity policy requires its explicit supported corner selection")
+    r, c = _CORNER_ORIGINS[occlusion_corner]
+    return {
+        **_PARAMETERS,
+        "maximum_damaged_cells": 16,
+        "occlusion_corner": occlusion_corner,
+        "damage_window_cells": [r, c, r + 4, c + 4],
+    }
 
 
 def _digest(value):
@@ -68,14 +93,14 @@ def _context(calibration, image, intrinsics, camera_id):
     }
 
 
-def _observe(calibration, image, intrinsics, marker_id):
+def _observe(calibration, image, intrinsics, marker_id, parameters):
     proposal = calibration.propose_marker_region(
         image,
         marker_id,
         intrinsics["camera_matrix"],
         intrinsics["distortion_coefficients"],
-        minimum_corners=_PARAMETERS["minimum_other_corners"],
-        maximum_reprojection_rms_px=_PARAMETERS["maximum_reprojection_rms_px"],
+        minimum_corners=parameters["minimum_other_corners"],
+        maximum_reprojection_rms_px=parameters["maximum_reprojection_rms_px"],
     )
     inspection = calibration.inspect_marker_region_codes(image, proposal["region_corners_px"])
     return proposal, inspection
@@ -91,22 +116,27 @@ def _matches(inspection, marker_id):
     )
 
 
-def make_marker_identity_reference(calibration, image, intrinsics, marker_id, *, camera_id):
+def make_marker_identity_reference(
+    calibration, image, intrinsics, marker_id, *, camera_id, policy=POLICY, occlusion_corner=None
+):
     """Freeze a full, zero-error code before allowing later partial comparisons.
 
     The caller selects the target from its task's existing frozen board geometry.
     This reference cannot be created from a merely compatible partial image.
     Pixel and intrinsics hashes describe these inputs, not camera authenticity.
+    The optional corner policy freezes one 4x4 corner of the native 10x10 code
+    grid. It never masks or erases reliable bits inside that geometric window.
     """
+    parameters = _parameters(policy, occlusion_corner)
     context = _context(calibration, image, intrinsics, camera_id)
-    proposal, inspection = _observe(calibration, image, intrinsics, marker_id)
+    proposal, inspection = _observe(calibration, image, intrinsics, marker_id, parameters)
     if not inspection["strict_decode"]["found"] or not _matches(inspection, marker_id):
         raise ValueError(
             "identity reference requires the complete selected code in native rotation"
         )
     evidence = {
-        "policy": POLICY,
-        "parameters": dict(_PARAMETERS),
+        "policy": policy,
+        "parameters": parameters,
         "marker_id": marker_id,
         "context": context,
         "proposal": proposal,
@@ -115,13 +145,13 @@ def make_marker_identity_reference(calibration, image, intrinsics, marker_id, *,
     return {"sha256": _digest(evidence), "evidence": evidence}
 
 
-def _damage(inspection):
+def _damage(inspection, parameters):
     cells = inspection["strict_decode"].get("cell_evidence")
     if cells is None:
         return {"compact": False, "cells": [], "extent": None}
     damaged = {tuple(p) for p in cells["uncertain_cells"] + cells["nonblack_border_cells"]}
     if not damaged:
-        return {"compact": True, "cells": [], "extent": [0, 0]}
+        return {"compact": True, "cells": [], "extent": [0, 0], "within_declared_corner": True}
     pending = set(damaged)
     stack = [pending.pop()]
     while stack:
@@ -130,12 +160,15 @@ def _damage(inspection):
         pending -= neighbours
         stack.extend(neighbours)
     extent = [max(p[k] for p in damaged) - min(p[k] for p in damaged) + 1 for k in (0, 1)]
+    window = parameters.get("damage_window_cells")
     return {
         "compact": not pending
-        and len(damaged) <= _PARAMETERS["maximum_damaged_cells"]
-        and max(extent) <= _PARAMETERS["maximum_damage_extent_cells"],
+        and len(damaged) <= parameters["maximum_damaged_cells"]
+        and max(extent) <= parameters["maximum_damage_extent_cells"],
         "cells": [list(p) for p in sorted(damaged)],
         "extent": extent,
+        "within_declared_corner": window is None
+        or all(window[0] <= r < window[2] and window[1] <= c < window[3] for r, c in damaged),
     }
 
 
@@ -143,11 +176,11 @@ def validate_marker_identity_reference(calibration, intrinsics, reference, *, ca
     """Check a task's frozen identity context before opening runtime clients."""
     context = _camera_context(calibration, intrinsics, camera_id)
     evidence = reference["evidence"]
+    parameters = _parameters(evidence["policy"], evidence["parameters"].get("occlusion_corner"))
     shape = evidence["context"]["image_shape"]
     if (
         reference["sha256"] != _digest(evidence)
-        or evidence["policy"] != POLICY
-        or evidence["parameters"] != _PARAMETERS
+        or evidence["parameters"] != parameters
         or type(marker_id) is not int
         or evidence["marker_id"] != marker_id
         or any(context[k] != evidence["context"][k] for k in context)
@@ -175,9 +208,10 @@ def assess_marker_identity(calibration, image, intrinsics, reference, *, camera_
     )
     if context["image_shape"] != evidence["context"]["image_shape"]:
         raise ValueError("frozen complete identity reference or camera context changed")
+    parameters = _parameters(evidence["policy"], evidence["parameters"].get("occlusion_corner"))
     result = {
-        "policy": POLICY,
-        "parameters": dict(_PARAMETERS),
+        "policy": evidence["policy"],
+        "parameters": dict(parameters),
         "status": "rejected",
         "marker_id": evidence["marker_id"],
         "context": context,
@@ -190,7 +224,9 @@ def assess_marker_identity(calibration, image, intrinsics, reference, *, camera_
         "scope": "fixed-view image evidence only; requires independent runtime and physical gates",
     }
     try:
-        proposal, inspection = _observe(calibration, image, intrinsics, evidence["marker_id"])
+        proposal, inspection = _observe(
+            calibration, image, intrinsics, evidence["marker_id"], parameters
+        )
     except ValueError as exc:
         result["rejection_reasons"] = [str(exc)]
         return result
@@ -209,21 +245,23 @@ def assess_marker_identity(calibration, image, intrinsics, reference, *, camera_
         "median_displacement_px": float(np.median(shifts)) if shifts else None,
         "maximum_displacement_px": max(shifts) if shifts else None,
     }
-    damage = _damage(inspection)
+    damage = _damage(inspection, parameters)
     checks = {
-        "fixed_board_stable": len(shifts) >= _PARAMETERS["minimum_common_corners"]
-        and np.median(shifts) <= _PARAMETERS["maximum_median_displacement_px"]
-        and max(shifts) <= _PARAMETERS["maximum_corner_displacement_px"],
+        "fixed_board_stable": len(shifts) >= parameters["minimum_common_corners"]
+        and np.median(shifts) <= parameters["maximum_median_displacement_px"]
+        and max(shifts) <= parameters["maximum_corner_displacement_px"],
         "data_coverage": inspection.get("total_data_cells") == 36
-        and inspection.get("known_data_cells", 0) >= _PARAMETERS["minimum_known_data_cells"],
+        and inspection.get("known_data_cells", 0) >= parameters["minimum_known_data_cells"],
         "known_cell_contrast": inspection.get("known_cell_contrast_passed", False),
         "zero_mismatch": inspection.get("minimum_mismatch_count") == 0
         and inspection.get("zero_mismatch_candidate_count") == 1,
         "dictionary_separation": inspection.get("candidate_margin_bits", 0)
-        >= _PARAMETERS["minimum_candidate_margin_bits"],
+        >= parameters["minimum_candidate_margin_bits"],
         "frozen_identity_and_rotation": _matches(inspection, evidence["marker_id"]),
         "compact_damage": damage["compact"],
     }
+    if evidence["policy"] == CORNER_POLICY:
+        checks["declared_corner"] = damage.get("within_declared_corner", False)
     checks = {key: bool(value) for key, value in checks.items()}
     accepted = all(checks.values())
     result.update(
