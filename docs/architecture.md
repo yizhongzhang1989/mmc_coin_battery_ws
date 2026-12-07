@@ -67,5 +67,7 @@ ROS 工位界面订阅 JSON `state` 并调用 `stop` 服务；启动不调用 `e
 主任务分发器保持只读；另有 `calibration` 包编排显式真机采图和有界视觉修正实验。
 它通过 `robot_application_toolkit` 的 ROS 状态客户端及统一控制接口运行，不直接接入 SDK。
 标定算法在 `industry_cv` 及其 `camera_calibration_toolkit` 子模块。现场轨迹、变换和记录
-只放本地忽略目录；复用的数学算法不放本站。现有控制器的租约承担跨入口仲裁，本站检查
+只放本地忽略目录；复用的数学算法不放本站。固定区域像素变化测量同样由
+`industry_cv.inspect_region_change` 提供，本站保存参考、区域、门槛、来源与时效，
+不把图像稳定解释为无人或授予运动。现有控制器的租约承担跨入口仲裁，本站检查
 租约和运动身份。实验结果及尚未通过的验收见 [标定进度](calibration_progress.md)。
