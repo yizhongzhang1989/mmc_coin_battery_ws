@@ -15,17 +15,32 @@ bash scripts/bootstrap_controllers.sh
 
 依赖只经 `config/dependencies.json` 解析到本站 `third_party/`：
 
-| 子模块 | 本轮开发基线 | 工作分支 |
+| 子模块 | 本地开发分支 | 跟踪的远端分支 |
 | --- | --- | --- |
-| `nero_control` | 远端 `main` | `dev` |
-| `piper_control` | 远端 `main` | `dev` |
-| `robot_application_toolkit` | 远端 `feat/board-transfer-primitives` | `dev` |
-| `industry_cv` | 已有视觉开发版本，继续嵌套标定工具库 | 保留现有分支 |
+| `nero_control` | `dev` | `origin/dev` |
+| `piper_control` | `dev` | `origin/dev` |
+| `robot_application_toolkit` | `dev` | `origin/dev` |
+| `industry_cv` | `dev` | `origin/dev` |
 
-父仓库 gitlink 固定具体提交；`.gitmodules` 中新依赖的 branch 指明上游来源。
-普通 `submodule update --init --recursive` 按 gitlink 检出，不自动跟随远端新提交。
-首次 clone 后如需开发，可在目标子模块执行 `git switch -c dev`，再提交经过验证的修改；
-父仓库随后记录新的 gitlink。发布前必须先让依赖提交在远端可获取。
+`industry_cv` 嵌套的 `camera_calibration_toolkit` 同样使用 `dev` 跟踪 `origin/dev`。
+`robot_application_toolkit` 嵌套的第三方依赖 `3dconnexion_ros2` 保持固定提交。
+开发修改推送到各仓库的 `dev`，验证后通过 PR 将 `dev` 合并到 `main`；大型修改可先
+从 `dev` 创建功能分支，通过 PR 合并到 `dev`。分支名称相同不代表跟踪关系正确，
+可用 `git branch -vv` 检查；`dev` 的上游应为 `origin/dev`。
+
+父仓库 gitlink 固定具体提交。普通 `git submodule update --init --recursive` 按
+gitlink 检出，可能处于 detached HEAD，不自动跟随远端新提交。`.gitmodules` 中的
+`branch = dev` 仅指定显式执行 `git submodule update --remote` 时选取的远端分支。
+首次 clone 后如需开发，在目标子模块目录中执行：
+
+```bash
+git fetch origin
+git switch --track -c dev origin/dev  # 本地尚无 dev 时
+# 已有本地 dev 时，改用 git switch dev
+```
+
+在 `dev` 提交经过验证的修改后，执行 `git push origin dev`，再创建目标为 `main`
+的 PR。父仓库按需记录经过验证的新 gitlink；发布前必须先让依赖提交在远端可获取。
 
 未初始化子模块不会回退相邻仓库。旧 `MMC_*_PATH` 环境变量若指向不同位置会明确
 失败；指向同一子模块则允许。符号链接也不能把依赖导出本站目录。

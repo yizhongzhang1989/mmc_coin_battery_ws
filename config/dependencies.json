@@ -7,7 +7,7 @@
       "submodule_path": "third_party/nero_control",
       "url": "https://github.com/yizhongzhang1989/nero_control.git",
       "observed_commit": "2122d4c5907115146d8059c70e86b8f47ca69971",
-      "upstream_branch": "main",
+      "upstream_branch": "dev",
       "env": "MMC_NERO_CONTROL_PATH",
       "python_project": ".",
       "required_submodule": true
@@ -20,7 +20,7 @@
       "env": "MMC_PIPER_CONTROL_PATH",
       "python_project": ".",
       "required_submodule": true,
-      "upstream_branch": "main"
+      "upstream_branch": "dev"
     },
     {
       "name": "robot_application_toolkit",
@@ -30,7 +30,7 @@
       "env": "MMC_ROBOT_APPLICATION_TOOLKIT_PATH",
       "python_project": "ros2/robot_application_toolkit",
       "required_submodule": true,
-      "upstream_branch": "feat/board-transfer-primitives"
+      "upstream_branch": "dev"
     },
     {
       "name": "industry_cv",
