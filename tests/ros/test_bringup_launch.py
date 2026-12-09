@@ -26,7 +26,7 @@ def unused_port():
         return sock.getsockname()[1]
 
 
-def deployment(tmp_path, *, failure=False, redis_port=None):
+def deployment(tmp_path, *, failure=False, redis_port=None, dashboard_port=None):
     token = uuid.uuid4().hex
     config = json.loads((ROOT / "config/workstation.json").read_text())
     config.update(station_id="test_" + token, startup_timeout_s=8)
@@ -36,7 +36,7 @@ def deployment(tmp_path, *, failure=False, redis_port=None):
         config["services"]["robot_status_redis"].update(
             auto_save_file_path=str(tmp_path / "parameters.json"), save_interval_s=0.1
         )
-    config["dashboard"]["port"] = unused_port()
+    config["dashboard"]["port"] = dashboard_port or unused_port()
     config["sensors"] = [dict(config["sensors"][0], env_prefix="UNSET_" + token, env_files=[])]
     # HTTP ports are shared across DDS domains; isolate the camera's dashboard too.
     config["sensors"][0].setdefault("parameters", {})["server_port"] = unused_port()
@@ -56,7 +56,7 @@ def deployment(tmp_path, *, failure=False, redis_port=None):
         argv = [
             "--backend",
             "{backend}",
-            "--namespace",
+            "--ros-namespace",
             "{namespace}",
             "--record",
             str(record),
@@ -137,7 +137,7 @@ def test_full_launch_waits_for_images_and_exposes_ros_stop(tmp_path):
         else:
             raise AssertionError(log.read_text())
         text = log.read_text()
-        assert text.index('"stage": "dashboard", "state": "ready"') < text.index("STAGE sensors")
+        assert '"stage": "dashboard", "state": "ready"' not in text
         assert text.index('"stage": "sensors", "state": "ready"') < text.index("STAGE robots")
         assert all(json.loads(p.read_text())["enabled"] is False for p in records)
         with urllib.request.urlopen(url + "/api/state", timeout=3) as response:
@@ -240,6 +240,25 @@ def test_sensor_startup_failure_never_starts_robots(tmp_path):
         stop_owned_launch(process)
 
 
+def test_dashboard_startup_failure_does_not_stop_robot_controllers(tmp_path):
+    with socket.socket() as occupied:
+        occupied.bind(("127.0.0.1", 0))
+        occupied.listen()
+        process, log, _, records = deployment(tmp_path, dashboard_port=occupied.getsockname()[1])
+        try:
+            deadline = time.monotonic() + 15
+            while "STATION READY" not in log.read_text():
+                assert process.poll() is None, log.read_text()
+                assert time.monotonic() < deadline, log.read_text()
+                time.sleep(0.05)
+            assert all(json.loads(p.read_text())["enabled"] is False for p in records)
+            assert process.poll() is None
+            text = log.read_text().lower()
+            assert "already occupied" in text or "address already in use" in text
+        finally:
+            stop_owned_launch(process)
+
+
 def test_readiness_timeout_fails_without_starting_devices(tmp_path):
     config = json.loads((ROOT / "config/workstation.json").read_text())
     config.update(station_id="missing_" + uuid.uuid4().hex, startup_timeout_s=0.3)
@@ -285,7 +304,7 @@ def test_direct_camera_and_redis_launch_share_live_state_and_persist_parameters(
             time.sleep(0.05)
         text = log.read_text()
         assert text.index('"stage": "infrastructure", "state": "ready"') < text.index(
-            "STAGE dashboard"
+            "START dashboard client"
         )
         assert all(json.loads(p.read_text())["enabled"] is False for p in records)
         node_path = "/" + config["station_id"] + "/camera_wrist"

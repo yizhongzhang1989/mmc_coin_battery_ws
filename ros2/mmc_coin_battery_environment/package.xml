@@ -1,0 +1,17 @@
+<?xml version="1.0"?>
+<package format="3">
+  <name>mmc_coin_battery_environment</name>
+  <version>0.1.0</version>
+  <description>Station-owned environment and native driver dependencies</description>
+  <maintainer email="yizhongzhang1989@users.noreply.github.com">MMC workstation contributors</maintainer>
+  <license>Proprietary</license>
+  <buildtool_depend>ament_cmake</buildtool_depend>
+  <buildtool_depend>python3</buildtool_depend>
+  <exec_depend>station_runtime</exec_depend>
+  <exec_depend>piper_x_driver</exec_depend>
+  <exec_depend>piper_control</exec_depend>
+  <exec_depend>nero_control</exec_depend>
+  <exec_depend>spacemouse</exec_depend>
+  <exec_depend>rmw_cyclonedds_cpp</exec_depend>
+  <export><build_type>ament_cmake</build_type></export>
+</package>

@@ -13,7 +13,7 @@ from std_srvs.srv import Trigger
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--backend", required=True)
-    parser.add_argument("--namespace", required=True)
+    parser.add_argument("--namespace", "--ros-namespace", required=True)
     parser.add_argument("--record", required=True)
     parser.add_argument("--ros", action="store_true", required=True)
     args = parser.parse_args()

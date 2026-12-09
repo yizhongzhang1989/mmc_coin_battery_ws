@@ -6,11 +6,11 @@
   "robots": [
     {
       "robot_id": "arm_nero",
-      "namespace": "/nero"
+      "namespace": "/mmc_coin_battery/robots/arm_nero"
     },
     {
       "robot_id": "arm_piper",
-      "namespace": "/robot"
+      "namespace": "/piper"
     }
   ]
 }

@@ -8,6 +8,7 @@ from station_runtime.deployment import load_deployment, load_environment
 from station_runtime.observations import mock_state
 from station_runtime.processes import ComponentLock, require_available_port
 from station_runtime.readiness import Readiness
+from station_runtime.robot_dashboard import command as dashboard_command
 from station_runtime.robot_process import command
 
 SITE_CONFIG = Path(__file__).parents[2] / "config/workstation.json"
@@ -53,6 +54,39 @@ def test_bad_old_or_wrong_mode_health_cannot_authorize_startup(message):
     tracker = Readiness(config(), "sim", clock=lambda: 1000, wall_clock=lambda: 1000)
     tracker.receive("dashboard", message)
     assert not tracker.ready("dashboard")
+
+
+@pytest.mark.parametrize("domain", [True, -1, 233, "42"])
+def test_station_domain_requires_valid_integer(tmp_path, domain):
+    data = config()
+    data["ros_domain_id"] = domain
+    path = tmp_path / "station.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="ros_domain_id"):
+        load_deployment(path)
+
+
+def test_robot_cannot_override_station_domain(tmp_path):
+    data = config()
+    data["robots"][0]["environment"] = {"ROS_DOMAIN_ID": "7"}
+    path = tmp_path / "station.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError, match="station-owned"):
+        load_deployment(path)
+
+
+def test_missing_dashboard_does_not_gate_sensors_or_controllers():
+    data = config()
+    now = 1000.0
+    tracker = Readiness(data, "sim", clock=lambda: now, wall_clock=lambda: now)
+    tracker.receive("status_store", {"ready": True, "mode": "sim", "received_unix": now})
+    for sensor in data["sensors"]:
+        tracker.receive(sensor["id"], {"ready": True, "mode": "sim", "received_unix": now})
+    for robot in data["robots"]:
+        tracker.receive(robot["id"], mock_state(), robot=True)
+    assert not tracker.ready("dashboard")
+    assert tracker.ready("sensors") and tracker.ready("robots")
+    assert tracker.report()["dashboard"]["ready"] is False
 
 
 def test_controller_fault_and_source_age_are_retained():
@@ -161,11 +195,15 @@ def test_dependency_command_uses_manifest_and_explicit_ros_backend(tmp_path, mon
     _, robot, argv = command(data, "arm_" + model, "sim", manifest)
     assert argv[:3] == [str(root / ".venv/bin/python"), "-m", model + "_control"]
     assert argv[argv.index("--backend") + 1] == "sim" and "--ros" in argv
-    assert str(robot["ports"]["sim"]) in argv
+    if model == "piper":
+        assert "--port" not in argv and "ports" not in robot
+    else:
+        assert str(robot["ports"]["sim"]) in argv
     if model == "piper":
         import os
 
-        assert os.environ["PIPER_WORKSPACE"] == str(root / "vendor/Piper_workspace")
+        assert os.environ["PIPER_WORKSPACE"] == str(tmp_path.parent / "old_external_workspace")
+        assert argv[argv.index("--config") + 1] == str(root / "config/piper.yaml")
 
 
 @pytest.mark.parametrize(
@@ -185,3 +223,55 @@ def test_invalid_deployment_rejected_before_startup(tmp_path, mutation):
     path.write_text(json.dumps(data))
     with pytest.raises(ValueError):
         load_deployment(path)
+
+
+@pytest.mark.parametrize("mode", ["sim", "hardware"])
+def test_robot_dashboard_targets_selected_controller_without_starting_it(tmp_path, mode):
+    root = tmp_path / "piper"
+    (root / ".venv/bin").mkdir(parents=True)
+    (root / ".venv/bin/python").touch()
+    manifest = tmp_path / "config/dependencies.json"
+    manifest.parent.mkdir()
+    manifest.write_text(
+        json.dumps({"dependencies": [{"name": "piper_control", "submodule_path": "piper"}]})
+    )
+    data = config()
+    _, argv = dashboard_command(data, "arm_piper", mode, manifest, "8900")
+    assert argv[:3] == [str(root / ".venv/bin/python"), "-m", "piper_control.dashboard"]
+    robot = next(r for r in data["robots"] if r["id"] == "arm_piper")
+    assert argv[argv.index("--namespace") + 1] == robot["namespace"]
+    assert "--controller-url" not in argv
+    assert argv[argv.index("--port") + 1] == "8900"
+    robot.pop("dashboard")
+    with pytest.raises(ValueError, match="no dashboard configured"):
+        dashboard_command(data, "arm_piper", mode, manifest, "8900")
+
+
+@pytest.mark.parametrize("problem", ["bad_host", "bad_module"])
+def test_robot_dashboard_configuration_is_validated(tmp_path, problem):
+    data = config()
+    client = data["robots"][0]["dashboard"]
+    if problem == "bad_host":
+        client["host"] = "0.0.0.0"
+    else:
+        client["module"] = "invalid module"
+    path = tmp_path / "station.json"
+    path.write_text(json.dumps(data))
+    with pytest.raises(ValueError):
+        load_deployment(path)
+
+
+@pytest.mark.parametrize("port", ["", "true", True, "0", "-1", "65536", "8090.5", "8093", "8098"])
+def test_robot_dashboard_rejects_invalid_or_conflicting_port_before_loading_dependency(port):
+    with pytest.raises(ValueError, match="dashboard_port"):
+        dashboard_command(config(), "arm_piper", "hardware", None, port)
+
+
+def test_native_ros_robot_descriptor_does_not_require_http_port():
+    from station_runtime.devices import robot_descriptor
+
+    data = config()
+    robot = next(r for r in data["robots"] if r["id"] == "arm_piper")
+    descriptor = robot_descriptor(data, robot, "sim")
+    assert descriptor["services"]["control"]["name"] == "/piper/control"
+    assert "dashboard_url" not in descriptor["presentation"]

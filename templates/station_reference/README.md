@@ -14,7 +14,9 @@
 
 参考包另提供通用 ROS 启动编排、就绪检查、相机订阅和状态 dashboard。
 工位通过自己的 JSON 清单声明相机、控制器依赖及可选应用模块；按
-启用的 Redis 状态服务 → dashboard → sensors → robots 的实际就绪顺序启动。
+启用的 Redis 状态服务 → sensors → robots 的实际就绪顺序启动。
+Dashboard 并行运行，启动失败或关闭界面不阻止控制器运行。ROS domain 由工位配置
+统一传入，子模块继承；同款机械臂用各自 namespace 区分，控制器可独立 headless 运行。
 配置管理与状态存储使用机器人应用工具库的独立通用包；相机直接 launch
 `industry_cv_ros` 的 RTSP/USB 节点。默认仿真，显式硬件模式也不自动
 使能。相机原始图像、压缩预览和健康状态由同一设备所有者发布；标定消费者订阅 ROS。

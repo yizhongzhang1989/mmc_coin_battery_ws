@@ -187,7 +187,11 @@ def robot_descriptor(config, robot, mode):
             },
         },
         "presentation": {
-            "dashboard_url": f"http://127.0.0.1:{robot['ports'][mode]}",
+            **(
+                {"dashboard_url": f"http://127.0.0.1:{robot['ports'][mode]}"}
+                if "ports" in robot
+                else {}
+            ),
             "dependency": robot["dependency"],
             "package": robot["module"],
         },

@@ -17,6 +17,8 @@ def description(stage, default_config):
         "workspace": os.getenv("MMC_STATION_ROOT", ""),
         "id": "",
     }
+    if stage in {"robot", "robots", "robot_dashboard"}:
+        defaults["dashboard_port"] = ""
     return LaunchDescription(
         [
             *(DeclareLaunchArgument(k, default_value=v) for k, v in defaults.items()),
@@ -41,19 +43,26 @@ def build(context, stage):
     if options["mode"] not in {"sim", "hardware"}:
         raise ValueError("mode must be sim or hardware")
     config = load_deployment(options["config"])
+    dashboard_port = ""
+    if stage in {"robot", "robots", "robot_dashboard"}:
+        dashboard_port = LaunchConfiguration("dashboard_port").perform(context)
     status_service = config.get("services", {}).get("robot_status_redis", {})
     status_enabled = status_service.get("enabled", False)
-    prefix = f"{config['station_id']}_{options['mode']}_domain_{os.getenv('ROS_DOMAIN_ID', '0')}"
+    domain = os.getenv("ROS_DOMAIN_ID", str(config.get("ros_domain_id", 42)))
+    prefix = f"{config['station_id']}_{options['mode']}_domain_{domain}"
     environment = {
+        "ROS_DOMAIN_ID": domain,
         "ROBOT_CONFIG_FILE": str(Path(options["config"]).resolve()),
         "ROBOT_REDIS_PREFIX": prefix,
         "ROBOT_PARAMETER_STORE": "redis" if status_enabled else "none",
         "ROBOT_STATE_STORE": "redis" if status_enabled else "none",
     }
-    if stage in {"camera", "robot"}:
+    if stage in {"camera", "robot", "robot_dashboard"}:
         if not options["id"]:
             raise ValueError("individual component launch requires id:=COMPONENT_ID")
-        stage = {"camera": "sensors", "robot": "robots"}[stage]
+        stage = {"camera": "sensors", "robot": "robots", "robot_dashboard": "robot_dashboard"}[
+            stage
+        ]
     common = ["--config", options["config"], "--mode", options["mode"]]
 
     def process(module, arguments, name):
@@ -80,13 +89,14 @@ def build(context, stage):
         return [RegisterEventHandler(OnProcessExit(target_action=node, on_exit=failed)), node]
 
     def dashboard():
-        actions = owned(
+        # A dashboard is a command client. Its exit must not own robot lifetime.
+        actions = [
             process(
                 "ros_dashboard",
                 ["--workspace", options["workspace"], "--dependencies", options["dependencies"]],
                 "station_dashboard",
             )
-        )
+        ]
         if config.get("application_module"):
             actions += owned(
                 ExecuteProcess(
@@ -145,7 +155,36 @@ def build(context, stage):
                 )
                 + owned(process("ros_device", ["--id", robot["id"]], robot["id"] + "_discovery"))
             )
-        ]
+        ] + robot_dashboards()
+
+    def robot_dashboards():
+        from .robot_dashboard import command
+
+        if not dashboard_port:
+            return []
+        if not options["dependencies"]:
+            raise ValueError("source the station environment or set dependencies:=MANIFEST")
+        selected = [r for r in config["robots"] if not options["id"] or r["id"] == options["id"]]
+        if not selected:
+            raise ValueError("unknown robot id")
+        if len(selected) != 1:
+            raise ValueError("dashboard_port requires a single robot; select id:=ROBOT_ID")
+        clients = []
+        for robot in selected:
+            root, argv = command(
+                config, robot["id"], options["mode"], options["dependencies"], dashboard_port
+            )
+            # A client has no controller ownership: failure/exit does not stop the arm.
+            clients.append(
+                ExecuteProcess(
+                    cmd=argv,
+                    cwd=str(root),
+                    name=robot["id"] + "_dashboard",
+                    output="screen",
+                    additional_env=environment,
+                )
+            )
+        return clients
 
     def status():
         if not status_enabled:
@@ -183,12 +222,16 @@ def build(context, stage):
         )
 
     if stage != "all":
-        return {"dashboard": dashboard, "sensors": sensors, "robots": robots, "status": status}[
-            stage
-        ]()
+        return {
+            "dashboard": dashboard,
+            "robot_dashboard": robot_dashboards,
+            "sensors": sensors,
+            "robots": robots,
+            "status": status,
+        }[stage]()
     if options["id"]:
         raise ValueError("aggregate bringup must include the complete configured station")
-    phases = (["infrastructure"] if status_enabled else []) + ["dashboard", "sensors", "robots"]
+    phases = (["infrastructure"] if status_enabled else []) + ["sensors", "robots"]
     gates = {phase: gate(phase) for phase in phases}
 
     def advance(phase):
@@ -198,9 +241,13 @@ def build(context, stage):
             if event.returncode != 0:
                 raise RuntimeError(f"{phase} readiness failed; later stages were not started")
             if phase == "infrastructure":
-                return [LogInfo(msg="STAGE dashboard"), *dashboard(), gates["dashboard"]]
-            if phase == "dashboard":
-                return [LogInfo(msg="STAGE sensors"), *sensors(), gates["sensors"]]
+                return [
+                    LogInfo(msg="START dashboard client"),
+                    *dashboard(),
+                    LogInfo(msg="STAGE sensors"),
+                    *sensors(),
+                    gates["sensors"],
+                ]
             if phase == "sensors":
                 return [LogInfo(msg="STAGE robots"), *robots(), gates["robots"]]
             return [LogInfo(msg="STATION READY (connected; no enable or motion requested)")]
@@ -213,6 +260,6 @@ def build(context, stage):
             for p in phases
         ),
         LogInfo(msg="STAGE " + phases[0]),
-        *(status() if status_enabled else dashboard()),
+        *(status() if status_enabled else [*dashboard(), *sensors()]),
         gates[phases[0]],
     ]

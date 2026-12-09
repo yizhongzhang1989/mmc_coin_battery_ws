@@ -1,7 +1,7 @@
 # 架构与责任边界
 
-ROS 启动编排先等待 Redis 状态服务，然后等待 dashboard、传感器及机器人控制服务
-依次就绪。公共 launch 逻辑、dashboard、图像订阅与就绪检查在 `station_runtime`
+ROS 启动编排先等待 Redis 状态服务，然后等待传感器及机器人控制服务依次就绪。
+Dashboard 并行启动，其可用性不门控控制器。公共 launch 逻辑、dashboard、图像订阅与就绪检查在 `station_runtime`
 参考包；相机采集/发布节点在 `industry_cv_ros`，配置与状态存储在工具库的独立
 `robot_runtime_common` / `robot_status_redis` 包。本站提供设备清单、launch 薄入口和任务节点。流程检查、
 退出语义见[启动说明](startup.md)，控制事务见 [ROS 控制契约](ros_control.md)。
@@ -21,6 +21,10 @@ ROS 启动编排先等待 Redis 状态服务，然后等待 dashboard、传感�
 `templates/station_reference/ros2/station_runtime` 是可独立 pip/colcon 安装的公共参考实现，包括配置校验、反馈诊断、只读任务分发及 ROS 观察适配器。本站直接依赖这份包，没有第二份复制代码。未来抽成公共仓库后，只改变依赖位置和构建路径。
 
 `ros2/mmc_coin_battery_station` 定义本站任务目录、入口和配置。计划配方随 wheel 安装在 `mmc_coin_battery_station/data`，与 cwd 无关；详细实施依据保留在 `plans/`。多机器人通过配置数组接入，目前每台都参与诊断；这不表示双臂协同已经实现，也不表示该工位必须同时使用两种机器人。
+
+`ros2/mmc_coin_battery_environment` 负责本站的 ament 环境 hook 和原生驱动构建依赖。
+标准 `install/setup.bash` 一次加载同一工作空间的包、domain 与配置；环境加载不启动
+设备。构建路径通过依赖清单解析，临时实验安装不是正式运行前置。
 
 `config/workstation.json` 是随仓库提交的统一工位配置；`config/local/` 只放私密环境文件、未验收的本地标定等忽略项，`.runtime/` 放运行证据。ROS 包通过相对符号链接从根目录配置打包，不另维护副本。凭据通过环境变量或部署系统注入，禁止抄入公共库。
 
@@ -42,6 +46,10 @@ ROS 工位界面订阅 JSON `state` 并调用 `stop` 服务；启动不调用 `e
 已知变换连接多设备；尚无变换的底座不猜测定位。具体操作见[标定控制台](calibration_console.md)。
 
 ## 多机器人与控制权
+
+ROS domain 由工位配置决定，子模块仅继承。每台机械臂使用独立 namespace，控制器
+不以 UI 来源区分控制权。控制服务默认 headless，独立 Dashboard 通过公开 API
+发送相同命令和令牌；停止、恢复和生命周期均归控制器。详见[运行身份契约](runtime_identity.md)。
 
 单机实验采用“一台机器人同一时刻一个指令生产者”的控制器会话租约。未来生产流程、单机测试和遥操须统一申请，区域资源由本站按稳定顺序分配；双臂资源调度尚未实现。整线失联后的行为按任务阶段定义，不默认为继续或自动回原点。
 

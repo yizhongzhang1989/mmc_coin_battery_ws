@@ -18,6 +18,9 @@ def load_deployment(path):
     value = ConfigManager(path, expand_environment=False).get_all()
     if value.get("schema_version") != 1 or not NAME.fullmatch(value.get("station_id", "")):
         raise ValueError("invalid deployment schema/station_id")
+    domain = value.get("ros_domain_id", 42)
+    if type(domain) is not int or not 0 <= domain <= 232:
+        raise ValueError("ros_domain_id must be an integer within 0..232")
     for key in ("startup_timeout_s", "freshness_s"):
         number = value.get(key)
         if type(number) not in (int, float) or not math.isfinite(number) or number <= 0:
@@ -66,10 +69,23 @@ def load_deployment(path):
                     for key, val in environment.items()
                 ):
                     raise ValueError("controller environment must map variable names to strings")
+                if "ROS_DOMAIN_ID" in environment:
+                    raise ValueError("ROS_DOMAIN_ID is station-owned, not a per-robot setting")
                 if not re.fullmatch(r"[A-Za-z_][\w.]*", item.get("module", "")):
                     raise ValueError("invalid controller module")
+                client = item.get("dashboard")
+                if client is not None:
+                    if not isinstance(client, dict) or not re.fullmatch(
+                        r"[A-Za-z_][\w.]*", client.get("module", "")
+                    ):
+                        raise ValueError("robot dashboard requires a valid module")
+                    if client.get("host", "127.0.0.1") != "127.0.0.1":
+                        raise ValueError("robot dashboard currently supports loopback access only")
+                if client and client.get("transport", "http") not in {"http", "ros"}:
+                    raise ValueError("unsupported robot dashboard transport")
                 for mode in ("sim", "hardware"):
-                    ports.append(item["ports"][mode])
+                    if "ports" in item:
+                        ports.append(item["ports"][mode])
                     args = item["arguments"][mode]
                     if not isinstance(args, list) or not all(isinstance(a, str) for a in args):
                         raise ValueError("controller arguments must be a string array")
@@ -82,7 +98,10 @@ def load_deployment(path):
     if any(type(p) is not int or not 1 <= p <= 65535 for p in ports):
         raise ValueError("invalid component port")
     for mode in ("sim", "hardware"):
-        selected = [dashboard["port"], *(r["ports"][mode] for r in value["robots"])]
+        selected = [
+            dashboard["port"],
+            *(r["ports"][mode] for r in value["robots"] if "ports" in r),
+        ]
         if len(set(selected)) != len(selected):
             raise ValueError("component ports overlap")
     return value

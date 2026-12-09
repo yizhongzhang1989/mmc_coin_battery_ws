@@ -132,7 +132,7 @@ def test_native_bringup_and_late_camera_sensor_robot(tmp_path):
         _, base_log = launch("bringup", base_config)
         until(lambda: "STATION READY" in base_log.read_text())
         text = base_log.read_text()
-        assert text.index('"stage": "dashboard", "state": "ready"') < text.index("STAGE sensors")
+        assert '"stage": "dashboard", "state": "ready"' not in text
         assert text.index('"stage": "sensors", "state": "ready"') < text.index("STAGE robots")
         with ExitStack() as stack:
             clients = [

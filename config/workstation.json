@@ -1,5 +1,6 @@
 {
   "schema_version": 1,
+  "ros_domain_id": 42,
   "station_id": "mmc_coin_battery",
   "application_module": "mmc_coin_battery_station.bringup_observer",
   "startup_timeout_s": 30,
@@ -108,10 +109,13 @@
       "id": "arm_nero",
       "dependency": "nero_control",
       "module": "nero_control",
-      "namespace": "/nero",
+      "dashboard": {
+        "module": "nero_control.dashboard"
+      },
+      "namespace": "/mmc_coin_battery/robots/arm_nero",
       "ports": {
         "sim": 8189,
-        "hardware": 8091
+        "hardware": 8093
       },
       "env_files": [
         "config/local/bringup.env"
@@ -148,11 +152,11 @@
       "id": "arm_piper",
       "dependency": "piper_control",
       "module": "piper_control",
-      "namespace": "/robot",
-      "ports": {
-        "sim": 8188,
-        "hardware": 8090
+      "dashboard": {
+        "module": "piper_control.dashboard",
+        "transport": "ros"
       },
+      "namespace": "/piper",
       "setup_script": "scripts/env.sh",
       "arguments": {
         "sim": [
@@ -161,8 +165,8 @@
           "--ros",
           "--ros-namespace",
           "{namespace}",
-          "--port",
-          "{port}"
+          "--config",
+          "{dependency_root}/config/piper.yaml"
         ],
         "hardware": [
           "--backend",
@@ -170,16 +174,11 @@
           "--ros",
           "--ros-namespace",
           "{namespace}",
-          "--port",
-          "{port}",
-          "--arm",
-          "arm_2",
+          "--config",
+          "{dependency_root}/config/piper.yaml",
           "--control-profile",
-          "{dependency_root}/piper_control/assets/tcp_tracking.yaml"
+          "{dependency_root}/config/profiles/tcp_tracking.yaml"
         ]
-      },
-      "environment": {
-        "PIPER_WORKSPACE": "{dependency_root}/vendor/Piper_workspace"
       }
     }
   ],

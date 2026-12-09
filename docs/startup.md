@@ -8,18 +8,122 @@
 默认清单启用 `robot_status_redis`，需要预先运行本机 Redis 服务器。
 配置入口与状态/参数保存见[统一节点配置](node_configuration.md)。
 
+## 标准工作空间环境
+
+第一次接入 USB-CAN 的电脑，先按 [Piper USB-CAN 首次配置](../third_party/piper_control/docs/usb-can-setup.md)
+检查系统驱动、确认接口身份并启用 1 Mbps。固定命名和开机启用由工位部署管理；
+`source` 与普通机器人 launch 不代替这些系统配置。
+
+首次构建运行 `bash scripts/build_ros.sh`；之后每个终端只需 `source install/setup.bash`。
+同一次 colcon 构建包含工位包、公共运行包、Piper 原生驱动、描述和接口，不依赖
+其它工作树或 `/tmp` 实验安装。`mmc_coin_battery_environment` 是本站的环境包，
+通过标准 ament hook 加载工位 domain、依赖路径、Python 环境和 Piper 配置目录；
+子模块仍不选择 domain。source 仅加载环境，不打开 CAN、启动节点或使能电机。
+
+SpaceMouse 的 `spacenav` 驱动和 `spacemouse` 网页包也包含在统一构建中，源码来自
+依赖清单解析的 `robot_application_toolkit/third_party/3dconnexion_ros2`，无需额外
+source 子模块工作空间。更新旧安装后执行：
+
+```bash
+bash scripts/build_ros.sh
+source install/setup.bash
+ros2 launch spacemouse spacemouse.launch.py dashboard_port:=8080
+```
+
+网页地址为 `http://127.0.0.1:8080`；该入口只启动输入驱动、位姿积分和输入可视化，
+不启动机器人控制器。省略 `dashboard_port` 不启动网页。系统依赖 `libspnav-dev`
+和正在运行的 `spacenavd`，部署方法见
+[SpaceMouse 系统安装](../third_party/robot_application_toolkit/docs/spacemouse-system-install.md)。
+与 Piper 配合时，两终端的 `ROS_DOMAIN_ID` 和 `ROS_LOCALHOST_ONLY` 必须一致；
+实时控制的开始、回中与停止规则见
+[Piper Dashboard](../third_party/piper_control/docs/dashboard.md)。
+
+Piper 模块自身提供可复用入口，已包含在本站构建中；在其他工位也使用相同命令：
+
+```bash
+source install/setup.bash
+# 一个终端启动原生驱动、控制服务及可选网页
+ros2 launch piper_control control.launch.py backend:=hardware dashboard_port:=8090
+```
+
+`control.launch.py` 默认 `backend:=sim`，仿真初始失能。显式选择 hardware 时，
+默认复用已有驱动，没有时启动原生驱动并使能保持；反馈就绪后开放控制接口。
+仅附着已有驱动使用 `start_driver:=false`。省略 `dashboard_port` 不启动网页。
+配置用 `config:=FILE` 指定一次，默认是 Piper 根目录的 config/piper.yaml。
+控制服务退出保留原生保持，再次启动会复用；没有自动恢复故障或运动。
+`dashboard.launch.py dashboard_port:=8090`
+可单独连接已有服务。模块不读取本站清单、不设置 domain；多个实例通过 namespace
+和端口区分。独立构建、配置与多臂说明见 [Piper README](../third_party/piper_control/README.md)。
+本站 `robot.launch.py` 另按设备清单选择实例、配置及 profile，并添加设备发现与进程
+预检；两种入口运行同一 `piper_control` 控制器，不应同时启动同一硬件臂的控制服务。
+
+`driver.launch.py startup_mode:=observe` 仅发布真实反馈，不发送 CAN 指令，适合诊断。
+驱动失败会让 launch 返回非零。遇到 `CAN receive stream did not become ready` 时，
+还需区分通信故障与固件没有周期反馈；Leader 拖动残留可能造成后者。当前不会在
+未知物理按钮状态下强行恢复 Follower，完整的退出／重启控制周期尚未验收。
+
+单独启动 Piper 底层驱动：
+
+```bash
+source install/setup.bash
+ros2 launch piper_x_driver all_arms.launch.py
+```
+
+此依赖的**常规 launch 会使能配置中的机械臂**，不自动归零，不启动 Dashboard。
+默认配置来自依赖清单解析出的 Piper `config/piper.yaml`。公共入口使用
+`ros2 launch piper_control driver.launch.py config:=FILE`；上层 control launch
+也传入同一 `config:=FILE`。底层兼容入口接受 `config_file:=FILE`。它不是受控恢复事务，环境安装验证不证明
+前次真机恢复故障已解决。已有驱动应先按其退出语义结束，重复启动仍受 CAN 所有权约束。
+
+只启动工位的 headless Piper 控制服务：
+
+```bash
+source install/setup.bash
+ros2 launch mmc_coin_battery_station robot.launch.py mode:=hardware id:=arm_piper
+```
+
+此入口只附着已经正常运行的底层驱动，不自动使能；控制 namespace 为
+`/piper`，与原生驱动共用同一 namespace，分别使用各自的节点与 topic 名称。
+两个终端的 `ROS_DOMAIN_ID` 与 `ROS_LOCALHOST_ONLY` 必须一致；继承的隔离测试设置
+可能使同一 domain 的进程互不可见，source setup 不会清除调用方的显式设置。
+`scripts/env.sh` 保留兼容用途，完成构建后转发到标准 setup。
+
+需要同时启动该机械臂的独立 Dashboard，给 `robot.launch.py` 指定 `dashboard_port`：
+
+```bash
+source install/setup.bash
+ros2 launch mmc_coin_battery_station robot.launch.py mode:=hardware id:=arm_piper dashboard_port:=8090
+```
+
+此时 Piper 网页为 `http://127.0.0.1:8090`，后台直接使用 `/piper/control` ROS 服务。不指定 `dashboard_port`
+就只启动控制服务；Nero 同样支持该参数，可选 `dashboard_port:=8091`，控制服务为 8093。
+`robots.launch.py` 使用该参数时须以 `id` 选择一台机械臂；多台网页分别启动并指定不同端口。
+客户端模块在 `robots[].dashboard` 配置，网页端口只由 launch 参数指定。
+这里启动的网页是机械臂调试界面；工位标定台仍由 `dashboard.launch.py` 提供，端口 8098。
+
+控制服务已经运行时，只补开或重启网页可执行：
+
+```bash
+ros2 launch mmc_coin_battery_station robot_dashboard.launch.py mode:=hardware id:=arm_piper dashboard_port:=8090
+```
+
+单独的网页 launch 未指定端口时也不启动任何进程。网页进程退出、启动失败或端口被占用
+不关闭控制器；该入口不启动控制器，也不连接 CAN。结束整个 `robot.launch.py`
+会结束它拥有的控制服务，仍遵循控制器原有
+保持与退出语义。此组合入口不替代底层驱动启动或未完成的硬件恢复。
+
 ## 顺序与独立入口
 
 | 顺序 | 启动文件 | 实际就绪依据 |
 | --- | --- | --- |
 | 0 | `status.launch.py` | Redis 连接与恢复完成，状态服务健康消息新鲜；清单可显式禁用此服务 |
-| 1 | `dashboard.launch.py` | 本地 HTTP 已绑定并运行，ROS dashboard 心跳新鲜；同时启动本站只读任务／状态节点 |
-| 2 | `sensors.launch.py` | 清单内每一路相机已发布新鲜 ROS 图像，模式与本次启动一致 |
-| 3 | `robots.launch.py` | 每台控制器通过 ROS 发布合法、新鲜、connected 且无 errors 的状态；不要求 enabled |
+| 并行客户端 | `dashboard.launch.py` | 本地 HTTP 与 ROS 心跳单独报告；同时启动本站只读任务／状态节点；界面故障不关闭控制器 |
+| 1 | `sensors.launch.py` | 清单内每一路相机已发布新鲜 ROS 图像，模式与本次启动一致 |
+| 2 | `robots.launch.py` | 每台控制器通过 ROS 发布合法、新鲜、connected 且无 errors 的状态；不要求 enabled |
 | 总入口 | `bringup.launch.py` | 前一阶段的就绪进程成功退出后才启动后一阶段；没有固定延时放行 |
 
 手动启动时，在各终端分别 source 同一环境、选择相同 ROS domain 和 mode，按以上
-顺序执行。各组 launch 可以独立调试；总入口负责完整顺序约束。单设备入口为
+顺序执行基础设施、传感器和控制器，Dashboard 可独立启动和退出。各组 launch 可以独立调试；总入口负责核心设备顺序约束。单设备入口为
 `camera.launch.py id:=wrist` 与 `robot.launch.py id:=arm_piper`，也可选择清单内其它 ID。
 原 `station.launch.py` 保留为只读观察入口，不是总启动入口。
 
@@ -28,25 +132,25 @@ git submodule update --init --recursive
 bash scripts/bootstrap_vision.sh --robot
 bash scripts/bootstrap_controllers.sh
 bash scripts/build_ros.sh
-source scripts/env.sh
+source install/setup.bash
 ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
 ```
 
 默认 dashboard 为 `http://127.0.0.1:8098`。端口、设备数组和共享参数统一修改根目录的 `config/workstation.json`。
-`source scripts/env.sh` 设置 `MMC_STATION_CONFIG` 指向该文件；临时实验仍可显式传入
+`source install/setup.bash` 设置 `MMC_STATION_CONFIG` 指向该文件；临时实验仍可显式传入
 `config:=EXPLICIT_CONFIG`。ROS 包内同名文件为相对符号链接，安装后包含同一配置内容。两个控制器使用各自子模块内的 venv；ROS `control_msgs` 须安装到系统或本站开发 overlay。
 路径统一经 `config/dependencies.json` 解析，缺失子模块不会回退外部工作树。总启动不会
 安装软件、改变 CAN 配置或修改相邻仓库。
 
 ```bash
-# 四个终端，均先 source scripts/env.sh；Redis 服务器须已运行
+# 四个终端，均先 source install/setup.bash；Redis 服务器须已运行
 ros2 launch mmc_coin_battery_station status.launch.py mode:=sim
 ros2 launch mmc_coin_battery_station dashboard.launch.py mode:=sim
 ros2 launch mmc_coin_battery_station sensors.launch.py mode:=sim
 ros2 launch mmc_coin_battery_station robots.launch.py mode:=sim
 ```
 
-`scripts/env.sh` 设置 `MMC_STATION_ROOT`、`MMC_DEPENDENCIES_FILE` 和
+工位安装环境设置 `MMC_STATION_ROOT`、`MMC_DEPENDENCIES_FILE` 和
 `MMC_STATION_PYTHON`；后者优先使用本站视觉 venv。Nero/Piper 子进程使用各自 venv 和
 `scripts/env.sh`，保持显式 ROS domain，默认统一使用 Cyclone DDS，并采用包内 0–99 自动参与者编号配置以容纳多节点；
 已有 `CYCLONEDDS_URI` 优先。覆盖中间件时必须保持所有进程一致。仓库外安装可用 launch 的 `workspace`、
@@ -133,8 +237,9 @@ Nero/Piper 的原生 ROS 桥在标准状态、轨迹、servo、enable/stop 接�
 
 ## 失败、退出与验证边界
 
-就绪超时或关键进程异常退出会使总 launch 失败并清理本次启动的进程，不启动后续
-阶段，也不自动重试。Ctrl+C 通过 ROS launch 向本次拥有的进程发送退出信号；
+基础设施、传感器或控制器就绪超时，以及关键进程异常退出，会使总 launch 失败并清理
+本次启动的进程，不启动后续阶段，也不自动重试。Dashboard 是独立客户端，不参加
+核心设备就绪门槛，其启动失败或退出不关闭控制器。Ctrl+C 通过 ROS launch 向本次拥有的进程发送退出信号；
 机器人控制服务的保持／退出由第三层执行，不等于失能或硬件急停。
 运行期间设备数据变旧时，dashboard 会显示失效；工艺执行仍须执行自己的实时互锁。
 

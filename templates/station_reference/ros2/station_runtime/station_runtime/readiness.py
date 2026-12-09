@@ -15,15 +15,15 @@ class Readiness:
     def receive(self, component, message, *, robot=False):
         self.samples[component] = (self.clock(), message, robot)
 
-    def report(self, stage="robots"):
+    def report(self, stage="all"):
         if stage == "infrastructure":
             return {"status_store": self._one("status_store")}
-        ids = ["dashboard"]
+        ids = ["dashboard"] if stage in {"all", "dashboard"} else []
         if self.config.get("services", {}).get("robot_status_redis", {}).get("enabled", False):
             ids.insert(0, "status_store")
-        if stage in {"sensors", "robots"}:
+        if stage in {"all", "sensors", "robots"}:
             ids += [s["id"] for s in self.config["sensors"]]
-        if stage == "robots":
+        if stage in {"all", "robots"}:
             ids += [r["id"] for r in self.config["robots"]]
         return {key: self._one(key) for key in ids}
 

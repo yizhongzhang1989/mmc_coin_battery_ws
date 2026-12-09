@@ -4,6 +4,16 @@
 话题对应关系、控制台端口、相机采集规格、共享参数及状态服务配置都在此维护。
 当前控制台端口为 8098；launch 的模式仍默认 `sim`，文件位置不自动授权硬件操作。
 
+`ros_domain_id` 是本站唯一默认 domain，当前为 42。`source install/setup.bash` 的本站环境 hook 读取它；
+显式 `ROS_DOMAIN_ID` 可覆盖用于隔离测试。子模块不得设置 domain，单个机器人
+`environment` 也不得覆盖它。每台机械臂的 `namespace` 和控制 API `ports` 必须唯一，
+控制器与独立 Dashboard 的部署方式见[运行身份契约](../docs/runtime_identity.md)。
+
+`robots[].dashboard` 配置该机械臂网页的客户端 `module`；端口通过 launch 参数指定。
+`robot.launch.py ... dashboard_port:=8090` 同时启动控制服务与网页；不指定端口就不启动网页。
+`robot_dashboard.launch.py ... dashboard_port:=8090` 只连接已有控制服务，同样没有默认端口。
+Piper 可用 8090，Nero 可用 8091；均与工位界面 8098 分开，网页退出不关闭控制器。
+
 每台相机的独立 dashboard 在 `sensors[].parameters` 中配置 `server_host` 和
 `server_port`，相机 launch 时一同启动。目前均绑定本机回环地址：
 
@@ -33,7 +43,7 @@
 在仓库环境中：
 
 ```bash
-source scripts/env.sh
+source install/setup.bash
 ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
 ```
 

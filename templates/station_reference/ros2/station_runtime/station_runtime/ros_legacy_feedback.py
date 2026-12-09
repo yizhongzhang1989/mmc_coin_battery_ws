@@ -39,6 +39,8 @@ def main():
     args = parser.parse_args(remove_ros_args()[1:])
     config = load_deployment(args.config)
     robot = next(r for r in config["robots"] if r["id"] == args.id)
+    if "ports" not in robot:
+        raise ValueError("This robot uses native ROS feedback; no legacy HTTP endpoint configured")
     port = robot["ports"][args.mode]
     state, info = read_json(port, "state"), read_json(port, "info")
     backend = "sim" if state.get("backend") == "simulation" else state.get("backend")

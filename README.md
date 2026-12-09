@@ -2,13 +2,13 @@
 
 本仓库是三层工业系统中的**第二层：单工位控制系统**。目标是从载料板取下纽扣电池并装入电路板；负责工位任务、传感器数据、工件状态和一台或多台机器人的协同。
 
-工位启动统一使用 ROS：**Redis 状态服务 → dashboard → 所有传感器 → 所有机器人控制服务**。
+工位启动统一使用 ROS：**Redis 状态服务 → 所有传感器 → 所有机器人控制服务**；Dashboard 并行启动。
 总入口 `bringup.launch.py` 根据前一阶段的真实就绪状态推进；另有独立的
 `status.launch.py`、`dashboard.launch.py`、`sensors.launch.py`、`robots.launch.py`，以及按 ID 选择的
 `camera.launch.py`、`robot.launch.py`。默认仿真，不自动使能或运动。
 
 工位统一配置的唯一源码是 [`config/workstation.json`](config/workstation.json)，随仓库提交。
-`source scripts/env.sh` 后，launch 默认读取该文件；凭据留在被忽略的 `config/local/*.env`。
+构建后 `source install/setup.bash`，launch 默认读取该文件；凭据留在被忽略的 `config/local/*.env`。
 配置归属与安装方式见 [config/README.md](config/README.md)。
 
 默认清单需要已运行的本机 Redis 服务器。相机直接启动 `industry_cv_ros` 的
@@ -20,9 +20,21 @@ git submodule update --init --recursive
 bash scripts/bootstrap_vision.sh --robot
 bash scripts/bootstrap_controllers.sh
 bash scripts/build_ros.sh
-source scripts/env.sh
+source install/setup.bash
 ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
 ```
+
+工位构建包括 Piper 原生驱动、模型、消息包及 SpaceMouse 驱动和网页包；只需上述
+一个 setup，不需要 source 子模块或临时构建目录。`scripts/env.sh` 保留为兼容入口，
+构建后转发到同一 setup。
+单独启动机械臂的命令与使能行为见[启动说明](docs/startup.md)。
+模块自己的通用入口为 `ros2 launch piper_control control.launch.py`；支持
+`backend`、`config` 和可选 `dashboard_port`，可脱离本站使用。
+显式选择 `backend:=hardware` 会启动或复用原生驱动，一条命令完成机械臂服务启动；
+仅附着已有驱动可设 `start_driver:=false`。
+`robot.launch.py ... dashboard_port:=8090` 可同时启动控制服务与该机械臂的独立网页；
+已有控制服务可用 `robot_dashboard.launch.py ... dashboard_port:=8090` 单独启动网页。
+不指定 `dashboard_port` 就不启动机械臂 Dashboard。
 
 Dashboard 默认在 `http://127.0.0.1:8098`，通过 ROS 读取相机和机器人状态，并提供
 工位自检与保持请求。硬件配置、已有服务切换及 Piper 底层驱动冷启动限制详见[启动流程与全面检查](docs/startup.md)。
@@ -72,7 +84,12 @@ ros2 topic echo /mmc_coin_battery/status
 ros2 service call /mmc_coin_battery/self_check std_srvs/srv/Trigger '{}'
 ```
 
-默认 ROS 配置订阅 `/nero/state` 和 `/robot/state`，不启动底层控制器。缺少配置机器人、反馈失效或控制器报错都会使自检失败；当前自检不判定使能、夹具、标定或生产就绪。
+默认 ROS 配置订阅 `/mmc_coin_battery/robots/arm_nero/state` 和
+`/piper/state`，不启动底层控制器。缺少配置机器人、反馈失效或控制器报错都会使自检失败；当前自检不判定使能、夹具、标定或生产就绪。
+
+ROS domain 由本站统一设置，同款机械臂以独立 namespace 区分。控制服务默认 headless，
+Dashboard 独立运行；界面退出不关闭控制器。配置、启动命令及验证范围见
+[运行身份与界面分离](docs/runtime_identity.md)。
 
 | 目录 | 职责 |
 | --- | --- |

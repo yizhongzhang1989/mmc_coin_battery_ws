@@ -2,7 +2,10 @@
 
 ROS 总启动的 `ready` 表示前一阶段已提供新鲜的就绪证据；不要求机器人已使能，
 不代表运动、标定或工艺已验收。启用的 Redis 状态服务先就绪，然后依次启动
-dashboard、全部传感器和机器人服务。配置与持久化契约见[统一节点配置](node_configuration.md)。
+全部传感器和机器人服务；Dashboard 并行启动，不参与机械臂服务的就绪门控。
+工位统一指定 ROS domain，每台机械臂以独立 namespace 绑定状态和控制接口。
+控制器默认 headless，Dashboard 使用相同公开接口且不拥有控制器生命周期；详见
+[运行身份契约](runtime_identity.md)。配置与持久化契约见[统一节点配置](node_configuration.md)。
 图像接口、分组 launch、独占规则和超时／退出语义见[启动契约](startup.md)。
 
 ## 已实现 v1 诊断接口

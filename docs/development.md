@@ -62,12 +62,12 @@ Piper 默认使用自己携带的 `vendor/Piper_workspace`；工位 launch 显�
 control_msgs、launch、launch_ros、ament_index_python 和 ament_python。
 系统依赖通过 ROS 安装流程／rosdep 安装，独立于机器人仓库。当前机器缺少系统
 control_msgs，开发验证使用从 ROS 软件源下载并解包到本站 `.runtime/ros_deps` 的包，
-`scripts/env.sh` 会加载它；不借用相邻控制器的构建目录。新机器推荐安装系统包
+工位的 `install/setup.bash` 会加载它；不借用相邻控制器的构建目录。新机器推荐安装系统包
 `ros-humble-control-msgs`。
 
 ```bash
 bash scripts/build_ros.sh
-source scripts/env.sh
+source install/setup.bash
 ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
 ```
 
@@ -76,9 +76,10 @@ ros2 launch mmc_coin_battery_station bringup.launch.py mode:=sim
 检查它们，也可以总启动验证两者。隔离测试还使用同一应用客户端和 ROS 遥操契约
 验证两种仿真后端；型号专用诊断能力仍需能力检查，不推断所有扩展接口相同。
 
-Piper 原生驱动需要时在其子模块内执行 `bash scripts/build_vendor.sh`；Nero 硬件 SDK
-按子模块 README 安装。构建不是使能或启动。不要把全部嵌套 vendor 交给本站 colcon
-自动扫描；`scripts/build_ros.sh` 只列出本站两个明确包路径。
+本站 `scripts/build_ros.sh` 已包括 Piper 原生驱动、模型和消息包；Nero 硬件 SDK
+按子模块 README 安装。构建不是使能或启动。脚本经依赖清单解析公共包、视觉 ROS 包
+和 Piper ROS 包目录，再按 `mmc_coin_battery_station` 的依赖闭包构建；不扫描全部
+嵌套仓库。子模块仍可独立构建，但不是本站运行所需的额外前置。
 分组启动、硬件限制和旧 HTTP 命令迁移范围见[启动说明](startup.md)。
 
 公共参考包仍位于 `templates/station_reference`；未来独立后可迁入子模块，本站
